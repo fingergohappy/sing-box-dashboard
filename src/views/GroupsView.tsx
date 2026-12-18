@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -57,7 +56,6 @@ import {
   AdaptiveSegmented,
   Badge,
   Button,
-  Card,
   Dialog,
   Field,
   IconButton,
@@ -73,6 +71,7 @@ import styles from "./GroupsView.module.css";
 import { cx } from "../lib/cx";
 
 const SORT_BY_DELAY_KEY = "groupsSortByDelay";
+const ACTIVE_GROUP_TAB_KEY = "groupsActiveTab";
 
 function LocateIcon() {
   return (
@@ -859,7 +858,7 @@ export function GroupsView(props: { server: Server }) {
   const [globalSortByDelay, setGlobalSortByDelay] = useState(
     () => loadStoredString(SORT_BY_DELAY_KEY) === "1",
   );
-  const [globalSortEpoch, setGlobalSortEpoch] = useState(0);
+  const [activeTabTag, setActiveTabTag] = useState(() => loadStoredString(ACTIVE_GROUP_TAB_KEY));
   const [locateSignal, setLocateSignal] = useState<{
     groupTag: string;
     nodeTag: string;
@@ -1135,14 +1134,20 @@ export function GroupsView(props: { server: Server }) {
   const toggleGlobalSort = () => {
     const next = !globalSortByDelay;
     setGlobalSortByDelay(next);
-    setGlobalSortEpoch((n) => n + 1);
     saveStoredString(SORT_BY_DELAY_KEY, next ? "1" : "0");
+  };
+
+  const selectGroupTab = (tag: string) => {
+    setActiveTabTag(tag);
+    saveStoredString(ACTIVE_GROUP_TAB_KEY, tag);
   };
 
   const triggerLocate = (groupTag: string, nodeTag: string) => {
     if (!groupTag || !nodeTag) {
       return;
     }
+    setActiveTabTag(groupTag);
+    saveStoredString(ACTIVE_GROUP_TAB_KEY, groupTag);
     setLocateSignal((prev) => ({
       groupTag,
       nodeTag,
@@ -1204,6 +1209,37 @@ export function GroupsView(props: { server: Server }) {
       .map((entry) => entry.group);
   }, [groups.data.groups]);
 
+  const activeGroupTagsInUse = useMemo(() => {
+    const set = new Set<string>();
+    const staticTagSet = new Set((chainState?.options.staticNodes ?? []).map((n) => n.tag));
+    for (const hop of activeChainHops) {
+      if (staticTagSet.has(hop)) {
+        set.add("StaticIP");
+      } else {
+        set.add(hop);
+      }
+    }
+    if (normalizedMode === "rule") {
+      const proxySel = groupsByTag.get("Proxy")?.selected;
+      if (proxySel) {
+        set.add(proxySel);
+      }
+    }
+    return set;
+  }, [activeChainHops, chainState, normalizedMode, groupsByTag]);
+
+  const resolvedActiveTag = useMemo(() => {
+    if (activeTabTag && visibleGroups.some((g) => g.tag === activeTabTag)) {
+      return activeTabTag;
+    }
+    return visibleGroups[0]?.tag ?? "";
+  }, [activeTabTag, visibleGroups]);
+
+  const activeGroup = useMemo(
+    () => visibleGroups.find((g) => g.tag === resolvedActiveTag) ?? null,
+    [visibleGroups, resolvedActiveTag],
+  );
+
   return (
     <div className="page">
       <PageHeader
@@ -1213,26 +1249,11 @@ export function GroupsView(props: { server: Server }) {
             <div className={styles.headerActions}>
               <Button
                 size="small"
-                title={isZh ? "展开并滚动定位到当前正在使用的节点" : "Locate currently active node"}
+                title={isZh ? "切到当前分组并高亮定位正在使用的节点" : "Locate currently active node"}
                 onClick={handleLocateCurrentActive}
               >
                 <LocateIcon />
                 {isZh ? "定位当前" : "Locate"}
-              </Button>
-              <Button
-                size="small"
-                variant={globalSortByDelay ? "primary" : undefined}
-                title={isZh ? "按测速延迟从快到慢排序所有分组" : "Sort all groups by fastest latency"}
-                onClick={toggleGlobalSort}
-              >
-                <Icon name="swap_vert" size={16} />
-                {isZh
-                  ? globalSortByDelay
-                    ? "已按最快排序"
-                    : "按最快排序"
-                  : globalSortByDelay
-                    ? "Fastest"
-                    : "Sort Fastest"}
               </Button>
               {(chainState !== null || groupsByTag.has("StaticIP")) && (
                 <Button
@@ -1337,65 +1358,107 @@ export function GroupsView(props: { server: Server }) {
           isZh={isZh}
         />
       )}
-      {visibleGroups.map((group) => {
-        const provider = providersByName.get(group.tag);
-        const isStaticPool = group.tag === "StaticIP";
-        const roleBadge = isStaticPool
-          ? { label: isZh ? "落地节点池" : "Static Pool", tone: "info" as const }
-          : null;
-        return (
-          <GroupCard
-            key={group.tag}
-            group={group}
-            displayName={isStaticPool ? (isZh ? "静态 IP" : "Static IPs") : undefined}
-            isCore={isStaticPool}
-            roleBadge={roleBadge}
-            detours={detours}
-            staticServers={isStaticPool ? staticServersByTag : undefined}
-            provider={provider}
-            defaultSortByDelay={globalSortByDelay}
-            sortSyncEpoch={globalSortEpoch}
-            locateTarget={
-              locateSignal && locateSignal.groupTag === group.tag
-                ? { nodeTag: locateSignal.nodeTag, nonce: locateSignal.nonce }
-                : null
-            }
-            refreshing={refreshingTarget === group.tag || (refreshingTarget === "__all__" && provider !== undefined)}
-            refreshDisabled={refreshingTarget !== null}
-            onRefresh={provider ? () => void handleRefresh(group.tag) : undefined}
-            onSelectOverride={isStaticPool ? handleSelectStaticNode : undefined}
-            extraAction={
-              isStaticPool ? (
-                <Button
-                  size="small"
-                  disabled={chainSaving}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setStaticDialogOpen(true);
-                  }}
+      {visibleGroups.length > 0 && activeGroup && (
+        <section className={styles.workspaceCard} aria-label={isZh ? "节点分组工作区" : "Proxy Groups Workspace"}>
+          <div className={styles.workspaceTabs} role="tablist" aria-label={isZh ? "切换节点分组" : "Switch proxy group"}>
+            {visibleGroups.map((group) => {
+              const isStaticPool = group.tag === "StaticIP";
+              const isActive = group.tag === activeGroup.tag;
+              const isInUse = activeGroupTagsInUse.has(group.tag);
+              return (
+                <button
+                  key={group.tag}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className={cx(styles.workspaceTab, isActive && styles.workspaceTabActive)}
+                  onClick={() => selectGroupTab(group.tag)}
                 >
-                  <Icon name="add" size={14} />
-                  {isZh ? "管理" : "Manage"}
-                </Button>
-              ) : undefined
-            }
-          />
-        );
-      })}
+                  <span
+                    className={cx(
+                      styles.workspaceTabIcon,
+                      isStaticPool ? styles.workspaceTabIconStatic : styles.workspaceTabIconAirport,
+                    )}
+                    aria-hidden="true"
+                  >
+                    <Icon name={isStaticPool ? "router" : "hub"} size={14} />
+                  </span>
+                  <span className={styles.workspaceTabName}>
+                    {isStaticPool ? (isZh ? "静态 IP" : "Static IPs") : group.tag}
+                  </span>
+                  <span className={styles.workspaceTabCount}>{group.items.length}</span>
+                  {isInUse && (
+                    <span
+                      className={styles.workspaceTabLive}
+                      title={isZh ? "当前链路使用中" : "Active in current route"}
+                      aria-label={isZh ? "当前使用中" : "In use"}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {(() => {
+            const provider = providersByName.get(activeGroup.tag);
+            const isStaticPool = activeGroup.tag === "StaticIP";
+            return (
+              <GroupPanel
+                key={activeGroup.tag}
+                group={activeGroup}
+                displayName={isStaticPool ? (isZh ? "静态 IP" : "Static IPs") : undefined}
+                roleBadge={
+                  isStaticPool
+                    ? { label: isZh ? "落地节点池" : "Static Pool", tone: "info" as const }
+                    : null
+                }
+                detours={detours}
+                staticServers={isStaticPool ? staticServersByTag : undefined}
+                provider={provider}
+                sortByDelay={globalSortByDelay}
+                onToggleSort={toggleGlobalSort}
+                locateTarget={
+                  locateSignal && locateSignal.groupTag === activeGroup.tag
+                    ? { nodeTag: locateSignal.nodeTag, nonce: locateSignal.nonce }
+                    : null
+                }
+                refreshing={
+                  refreshingTarget === activeGroup.tag ||
+                  (refreshingTarget === "__all__" && provider !== undefined)
+                }
+                refreshDisabled={refreshingTarget !== null}
+                onRefresh={provider ? () => void handleRefresh(activeGroup.tag) : undefined}
+                onSelectOverride={isStaticPool ? handleSelectStaticNode : undefined}
+                extraAction={
+                  isStaticPool ? (
+                    <Button
+                      size="small"
+                      disabled={chainSaving}
+                      onClick={() => setStaticDialogOpen(true)}
+                    >
+                      <Icon name="add" size={14} />
+                      {isZh ? "管理" : "Manage"}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            );
+          })()}
+        </section>
+      )}
     </div>
   );
 }
 
-function GroupCard(props: {
+function GroupPanel(props: {
   group: Group;
   displayName?: string;
-  isCore?: boolean;
   roleBadge?: { label: string; tone: "good" | "info" } | null;
   detours: Record<string, OutboundDetourInfo>;
   staticServers?: Record<string, string>;
   provider?: SubscriptionProvider;
-  defaultSortByDelay: boolean;
-  sortSyncEpoch: number;
+  sortByDelay: boolean;
+  onToggleSort: () => void;
   locateTarget: { nodeTag: string; nonce: number } | null;
   refreshing?: boolean;
   refreshDisabled?: boolean;
@@ -1411,7 +1474,7 @@ function GroupCard(props: {
   const subClock = formatSubClock(provider?.updatedAt);
   const subTraffic = formatTrafficSummary(provider?.userinfo, isZh);
   const quotaUsage = getTrafficUsage(provider?.userinfo);
-  const [sortByDelay, setSortByDelay] = useState(props.defaultSortByDelay);
+  const [searchQuery, setSearchQuery] = useState("");
   const [locatedNode, setLocatedNode] = useState<string | null>(null);
   const nodeElementsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const locateClearTimerRef = useRef<number | null>(null);
@@ -1423,28 +1486,30 @@ function GroupCard(props: {
   const runTokenRef = useRef(0);
   const mountedRef = useRef(true);
   const testing = testProgress !== null;
-  const [expanded, setExpandOverride] = usePendingValue(group.isExpand);
   const [selected, setPendingSelection] = usePendingValue(group.selected);
-  const itemsPanel = useRef<HTMLDivElement>(null);
-  const [itemsMounted, setItemsMounted] = useState(expanded);
-  if (expanded && !itemsMounted) {
-    setItemsMounted(true);
-  }
 
-  const displayItems = useMemo(
-    () => (sortByDelay ? sortItemsByDelay(group.items) : group.items),
-    [group.items, sortByDelay],
+  const sortedItems = useMemo(
+    () => (props.sortByDelay ? sortItemsByDelay(group.items) : group.items),
+    [group.items, props.sortByDelay],
   );
 
-  useEffect(() => {
-    if (props.sortSyncEpoch > 0) {
-      setSortByDelay(props.defaultSortByDelay);
+  const displayItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) {
+      return sortedItems;
     }
-  }, [props.sortSyncEpoch, props.defaultSortByDelay]);
+    return sortedItems.filter((item) => {
+      const server = props.staticServers?.[item.tag] ?? "";
+      return `${item.tag} ${item.type} ${server}`.toLowerCase().includes(q);
+    });
+  }, [sortedItems, searchQuery, props.staticServers]);
 
   const locateNode = (targetTag: string) => {
     if (!targetTag || !group.items.some((item) => item.tag === targetTag)) {
       return;
+    }
+    if (searchQuery) {
+      setSearchQuery("");
     }
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const scrollAndHighlight = () => {
@@ -1466,13 +1531,7 @@ function GroupCard(props: {
       }, 1900);
     };
 
-    if (!expanded) {
-      setExpandOverride(true);
-      api.setGroupExpand(group.tag, true).catch(() => setExpandOverride(null));
-      window.setTimeout(scrollAndHighlight, 290);
-    } else {
-      window.requestAnimationFrame(scrollAndHighlight);
-    }
+    window.requestAnimationFrame(() => window.requestAnimationFrame(scrollAndHighlight));
   };
 
   const locateNodeRef = useRef(locateNode);
@@ -1517,28 +1576,6 @@ function GroupCard(props: {
     }
   }, [group.items]);
 
-  useLayoutEffect(() => {
-    if (expanded || !itemsMounted || !itemsPanel.current) {
-      return;
-    }
-    let cancelled = false;
-    const transitions = itemsPanel.current.getAnimations();
-    void Promise.allSettled(transitions.map((transition) => transition.finished)).then(() => {
-      if (!cancelled) {
-        setItemsMounted(false);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [expanded, itemsMounted]);
-
-  const toggleExpand = () => {
-    const next = !expanded;
-    setExpandOverride(next);
-    api.setGroupExpand(group.tag, next).catch(() => setExpandOverride(null));
-  };
-
   const waitForNodeUpdate = (
     tag: string,
     baseline: string,
@@ -1574,7 +1611,7 @@ function GroupCard(props: {
           return;
         }
         const elapsed = Date.now() - started;
-        const remaining = Math.max(0, 220 - elapsed);
+        const remaining = Math.max(0, 260 - elapsed);
         if (remaining === 0) {
           finish();
         } else if (minTimer === null) {
@@ -1595,6 +1632,33 @@ function GroupCard(props: {
       set.add(onChanged);
       maxTimer = window.setTimeout(finish, timeoutMs);
     });
+
+  const markNodeFinished = (tag: string, token: number) => {
+    if (!mountedRef.current || runTokenRef.current !== token) {
+      return;
+    }
+    setTestingNodes((prev) => {
+      if (!prev.has(tag)) return prev;
+      const next = new Set(prev);
+      next.delete(tag);
+      return next;
+    });
+    setTestProgress((prev) => (prev ? { ...prev, done: Math.min(prev.total, prev.done + 1) } : null));
+    setFreshNodes((prev) => {
+      const next = new Set(prev);
+      next.add(tag);
+      return next;
+    });
+    window.setTimeout(() => {
+      if (!mountedRef.current) return;
+      setFreshNodes((prev) => {
+        if (!prev.has(tag)) return prev;
+        const next = new Set(prev);
+        next.delete(tag);
+        return next;
+      });
+    }, 750);
+  };
 
   const runURLTest = (event: ReactMouseEvent) => {
     event.stopPropagation();
@@ -1617,6 +1681,35 @@ function GroupCard(props: {
     }
 
     const token = ++runTokenRef.current;
+
+    // For sing-box urltest groups (e.g., Nano, Hitun), leaf uRLTest calls are ignored by the kernel;
+    // trigger group-level urltest and light up all nodes while tracking per-node stream updates in real time.
+    if (group.type.toLowerCase() === "urltest") {
+      const baselines = new Map<string, string>();
+      for (const tag of targets) {
+        baselines.set(tag, latestSigsRef.current.get(tag) ?? "");
+      }
+      setTestingNodes(new Set(targets));
+      setTestProgress({ done: 0, total: targets.length });
+
+      api.urlTest(group.tag).catch(showError);
+
+      void Promise.all(
+        targets.map(async (tag) => {
+          await waitForNodeUpdate(tag, baselines.get(tag) ?? "", 8500, token);
+          markNodeFinished(tag, token);
+        }),
+      ).then(() => {
+        if (!mountedRef.current || runTokenRef.current !== token) {
+          return;
+        }
+        setTestingNodes(new Set());
+        setTestProgress(null);
+      });
+      return;
+    }
+
+    // For selector groups (StaticIP, Cony), run sliding-window per-node tests.
     const concurrency = targets.length <= 12 ? 1 : targets.length <= 35 ? 3 : 6;
     let cursor = 0;
 
@@ -1645,41 +1738,13 @@ function GroupCard(props: {
         });
 
         await waitForNodeUpdate(tag, baseline, props.detours[tag] ? 7000 : 5500, token);
-
-        if (!mountedRef.current || runTokenRef.current !== token) {
-          return;
-        }
-
-        setTestingNodes((prev) => {
-          if (!prev.has(tag)) return prev;
-          const next = new Set(prev);
-          next.delete(tag);
-          return next;
-        });
-        setTestProgress((prev) => (prev ? { ...prev, done: Math.min(prev.total, prev.done + 1) } : null));
-        setFreshNodes((prev) => {
-          const next = new Set(prev);
-          next.add(tag);
-          return next;
-        });
-        window.setTimeout(() => {
-          if (!mountedRef.current) return;
-          setFreshNodes((prev) => {
-            if (!prev.has(tag)) return prev;
-            const next = new Set(prev);
-            next.delete(tag);
-            return next;
-          });
-        }, 750);
+        markNodeFinished(tag, token);
       }
     };
 
     void Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker())).then(() => {
       if (!mountedRef.current || runTokenRef.current !== token) {
         return;
-      }
-      if (group.type.toLowerCase() === "urltest") {
-        api.urlTest(group.tag).catch(() => {});
       }
       setTestingNodes(new Set());
       setTestProgress(null);
@@ -1702,166 +1767,147 @@ function GroupCard(props: {
   };
 
   return (
-    <div className={cx(styles.groupCard, props.isCore && styles.groupCardCore, itemsMounted && styles.expanded)}>
-      <Card
-        title={
-          <span className={styles.groupTitle}>
-            <span className={styles.groupName}>{props.displayName ?? group.tag}</span>
-            {props.roleBadge && <Badge tone={props.roleBadge.tone}>{props.roleBadge.label}</Badge>}
-            {testProgress && (
-              <Badge tone="info">
-                {isZh
-                  ? `测速中 ${testProgress.done}/${testProgress.total}`
-                  : `Testing ${testProgress.done}/${testProgress.total}`}
-              </Badge>
-            )}
-            <span className={styles.groupType}>{proxyDisplayType(group.type)}</span>
-            {provider && (subClock || subTraffic) && (
-              <span className={styles.quotaWrap}>
-                <span className={styles.subMeta}>
-                  {[subClock ? (isZh ? `更新 ${subClock}` : `upd ${subClock}`) : "", subTraffic ?? ""]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </span>
-                {quotaUsage && (
-                  <span className={styles.quotaBar} aria-hidden="true">
-                    <span
-                      className={cx(styles.quotaFill, styles[quotaUsage.tone])}
-                      style={{ width: `${quotaUsage.percent}%` }}
-                    />
-                  </span>
-                )}
+    <div className={styles.workspaceBody} role="tabpanel">
+      <div className={styles.workspaceToolbar}>
+        <div className={styles.workspaceInfo}>
+          <span className={styles.groupName}>{props.displayName ?? group.tag}</span>
+          {props.roleBadge && <Badge tone={props.roleBadge.tone}>{props.roleBadge.label}</Badge>}
+          <span className={styles.groupType}>{proxyDisplayType(group.type)}</span>
+          {selected && (
+            <button
+              type="button"
+              className={styles.selectedNode}
+              title={isZh ? `点击定位当前节点：${selected}` : `Locate ${selected}`}
+              onClick={() => locateNode(selected)}
+            >
+              <span className={styles.selectedDot} aria-hidden="true" />
+              <span className={styles.selectedNodeText}>{selected}</span>
+              <LocateIcon />
+            </button>
+          )}
+          {testProgress && (
+            <Badge tone="info">
+              {isZh
+                ? `测速中 ${testProgress.done}/${testProgress.total}`
+                : `Testing ${testProgress.done}/${testProgress.total}`}
+            </Badge>
+          )}
+          {provider && (subClock || subTraffic) && (
+            <span className={styles.quotaWrap}>
+              <span className={styles.subMeta}>
+                {[subClock ? (isZh ? `更新 ${subClock}` : `upd ${subClock}`) : "", subTraffic ?? ""]
+                  .filter(Boolean)
+                  .join(" · ")}
               </span>
-            )}
-          </span>
-        }
-        actions={
-          <>
-            {selected && (
-              <button
-                type="button"
-                className={styles.selectedNode}
-                title={isZh ? `点击定位当前节点：${selected}` : `Locate ${selected}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  locateNode(selected);
-                }}
-              >
-                <span className={styles.selectedDot} aria-hidden="true" />
-                <span className={styles.selectedNodeText}>{selected}</span>
-                <LocateIcon />
-              </button>
-            )}
-            {props.extraAction}
-            <Badge>{group.items.length}</Badge>
-            <IconButton
-              className={styles.groupTest}
-              active={sortByDelay}
-              title={
-                sortByDelay
-                  ? isZh
-                    ? "已按最快排序（点击恢复默认顺序）"
-                    : "Sorted by fastest (click for default order)"
-                  : isZh
-                    ? "按最快延迟排序"
-                    : "Sort by fastest latency"
-              }
-              onClick={(event) => {
-                event.stopPropagation();
-                setSortByDelay((prev) => !prev);
-              }}
-            >
-              <Icon name="swap_vert" />
-            </IconButton>
-            {provider && (
-              <IconButton
-                className={styles.groupTest}
-                title={isZh ? `更新 ${group.tag} 订阅` : `Update ${group.tag} subscription`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  props.onRefresh?.();
-                }}
-                disabled={props.refreshDisabled}
-              >
-                {props.refreshing ? <Spinner /> : <Icon name="sync" />}
-              </IconButton>
-            )}
-            <IconButton
-              className={styles.groupTest}
-              title={testing ? (isZh ? "停止测速" : "Stop test") : t("URL test")}
-              onClick={runURLTest}
-            >
-              {testing ? <Spinner /> : <Icon name="speed" />}
-            </IconButton>
-            <IconButton
-              className={styles.groupToggle}
-              title={expanded ? t("Collapse") : t("Expand")}
-              aria-expanded={expanded}
-              onClick={toggleExpand}
-            >
-              <Icon name="expand_more" />
-            </IconButton>
-          </>
-        }
-      >
-        {testProgress && (
-          <div className={styles.testProgressTrack} aria-hidden="true">
-            <span
-              className={styles.testProgressFill}
-              style={{ width: `${Math.round((testProgress.done / Math.max(1, testProgress.total)) * 100)}%` }}
+              {quotaUsage && (
+                <span className={styles.quotaBar} aria-hidden="true">
+                  <span
+                    className={cx(styles.quotaFill, styles[quotaUsage.tone])}
+                    style={{ width: `${quotaUsage.percent}%` }}
+                  />
+                </span>
+              )}
+            </span>
+          )}
+        </div>
+
+        <div className={styles.workspaceControls}>
+          <div className={styles.workspaceSearchWrap}>
+            <span className={styles.workspaceSearchIcon} aria-hidden="true">
+              <Icon name="search" size={14} />
+            </span>
+            <input
+              type="search"
+              className={styles.workspaceSearchInput}
+              value={searchQuery}
+              placeholder={isZh ? "筛选当前分组节点..." : "Filter nodes..."}
+              aria-label={isZh ? "筛选当前分组节点" : "Filter nodes in current group"}
+              onChange={(e) => setSearchQuery(e.target.value)}
             />
           </div>
-        )}
-        <div className={styles.groupPanel} inert={expanded}>
-          <button
-            type="button"
-            className={styles.groupDots}
-            aria-label={t("Expand")}
-            onClick={toggleExpand}
+          {props.extraAction}
+          {provider && (
+            <Button
+              size="small"
+              disabled={props.refreshDisabled}
+              title={isZh ? `更新 ${group.tag} 订阅` : `Update ${group.tag} subscription`}
+              onClick={() => props.onRefresh?.()}
+            >
+              {props.refreshing ? <Spinner /> : <Icon name="sync" size={14} />}
+              {isZh ? "更新订阅" : "Update"}
+            </Button>
+          )}
+          <Button
+            size="small"
+            variant={props.sortByDelay ? "primary" : undefined}
+            title={
+              props.sortByDelay
+                ? isZh
+                  ? "已按最快排序（点击恢复默认顺序）"
+                  : "Sorted by fastest (click for default)"
+                : isZh
+                  ? "按最快延迟排序"
+                  : "Sort by fastest latency"
+            }
+            onClick={props.onToggleSort}
           >
-            {displayItems.map((item) => {
-              const tone = item.urlTestDelay > 0 ? urlTestDelayTone(item.urlTestDelay) : "";
-              return (
-                <span
-                  key={item.tag}
-                  className={cx(
-                    styles.groupDot,
-                    styles[tone],
-                    item.tag === selected && styles.selected,
-                    testingNodes.has(item.tag) && styles.dotTesting,
-                    freshNodes.has(item.tag) && styles.dotFresh,
-                  )}
-                  title={`${item.tag}${item.urlTestDelay > 0 ? ` (${item.urlTestDelay}ms)` : ""}`}
-                />
-              );
-            })}
-          </button>
+            <Icon name="swap_vert" size={15} />
+            {isZh ? (props.sortByDelay ? "已按最快" : "按最快") : props.sortByDelay ? "Fastest" : "Sort"}
+          </Button>
+          <Button
+            size="small"
+            variant={testing ? "danger" : undefined}
+            title={testing ? (isZh ? "停止测速" : "Stop test") : t("URL test")}
+            onClick={runURLTest}
+          >
+            {testing ? <Spinner /> : <Icon name="speed" size={15} />}
+            {testing ? (isZh ? "停止" : "Stop") : isZh ? "测速" : "Test"}
+          </Button>
         </div>
-        <div ref={itemsPanel} className={styles.groupPanel} inert={!expanded}>
-          <div className={styles.groupItems}>
-            {itemsMounted && displayItems.map((item) => (
-              <GroupItemCard
-                key={item.tag}
-                item={item}
-                detourInfo={props.detours[item.tag]}
-                serverAddress={props.staticServers?.[item.tag]}
-                selected={item.tag === selected}
-                located={locatedNode === item.tag}
-                groupTesting={testingNodes.has(item.tag)}
-                groupFresh={freshNodes.has(item.tag)}
-                buttonRef={(el) => {
-                  if (el) {
-                    nodeElementsRef.current.set(item.tag, el);
-                  } else {
-                    nodeElementsRef.current.delete(item.tag);
-                  }
-                }}
-                onSelect={() => selectItem(item)}
-              />
-            ))}
-          </div>
+      </div>
+
+      {testProgress && (
+        <div className={styles.testProgressTrack} aria-hidden="true">
+          <span
+            className={styles.testProgressFill}
+            style={{ width: `${Math.round((testProgress.done / Math.max(1, testProgress.total)) * 100)}%` }}
+          />
         </div>
-      </Card>
+      )}
+
+      {displayItems.length === 0 ? (
+        <div className={styles.workspaceEmpty}>
+          <span>{isZh ? "没有匹配的节点" : "No matching nodes"}</span>
+          {searchQuery && (
+            <Button size="small" onClick={() => setSearchQuery("")}>
+              {isZh ? "清空筛选" : "Clear filter"}
+            </Button>
+          )}
+        </div>
+      ) : (
+        <div className={styles.groupItems}>
+          {displayItems.map((item) => (
+            <GroupItemCard
+              key={item.tag}
+              item={item}
+              detourInfo={props.detours[item.tag]}
+              serverAddress={props.staticServers?.[item.tag]}
+              selected={item.tag === selected}
+              located={locatedNode === item.tag}
+              groupTesting={testingNodes.has(item.tag)}
+              groupFresh={freshNodes.has(item.tag)}
+              buttonRef={(el) => {
+                if (el) {
+                  nodeElementsRef.current.set(item.tag, el);
+                } else {
+                  nodeElementsRef.current.delete(item.tag);
+                }
+              }}
+              onSelect={() => selectItem(item)}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -299,18 +299,19 @@
 
 /* Centered Rich Node Picker Modal */
 
-.picker-dialog {
-  width: min(700px, calc(100vw - 24px));
-  max-width: 700px;
+dialog.picker-dialog {
+  width: min(1060px, calc(100vw - 48px));
+  max-width: min(1060px, calc(100vw - 48px));
+  max-height: min(88vh, 860px);
   padding: 0;
   overflow: hidden;
 }
 
-.picker-dialog:modal {
+dialog.picker-dialog:modal {
   overscroll-behavior: contain;
 }
 
-.picker-dialog::backdrop {
+dialog.picker-dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -318,7 +319,8 @@
 .modal-shell {
   display: flex;
   flex-direction: column;
-  max-height: min(82vh, 720px);
+  min-height: min(560px, 74vh);
+  max-height: min(88vh, 860px);
   color: var(--text);
   background: var(--card);
 }
@@ -326,8 +328,8 @@
 .modal-header {
   display: flex;
   flex-direction: column;
-  gap: var(--space-10);
-  padding: var(--space-16) var(--space-20) var(--space-14);
+  gap: var(--space-12);
+  padding: var(--space-20) var(--space-24) var(--space-16);
   background: color-mix(in oklab, var(--inset) 70%, var(--card));
   border-bottom: 1px solid var(--border);
 }
@@ -475,8 +477,8 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--space-16);
-  padding: var(--space-16) var(--space-20);
+  gap: var(--space-20);
+  padding: var(--space-20) var(--space-24);
   overflow-y: auto;
 }
 
@@ -523,8 +525,8 @@
 
 .card-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-10);
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--space-12);
 }
 
 .option-card {
@@ -565,7 +567,7 @@
   flex-direction: column;
   gap: var(--space-8);
   min-width: 0;
-  padding: var(--space-12);
+  padding: var(--space-14) var(--space-16);
   font-family: inherit;
   color: var(--text);
   text-align: start;
@@ -789,7 +791,7 @@
   gap: var(--space-8);
   align-items: center;
   justify-content: space-between;
-  padding: var(--space-12) var(--space-20);
+  padding: var(--space-14) var(--space-24);
   background: color-mix(in oklab, var(--inset) 70%, var(--card));
   border-top: 1px solid var(--border);
 }

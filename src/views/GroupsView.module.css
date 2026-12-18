@@ -711,10 +711,186 @@
   border-radius: 50%;
 }
 
+/* Unified Tabbed Node Workspace */
+
+.workspace-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
+}
+
+.workspace-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  align-items: center;
+  padding: var(--space-12) var(--space-16);
+  background: color-mix(in oklab, var(--inset) 75%, var(--card));
+  border-bottom: 1px solid var(--border);
+}
+
+.workspace-tab {
+  display: inline-flex;
+  gap: var(--space-8);
+  align-items: center;
+  padding: var(--space-8) var(--space-14);
+  font-family: inherit;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  transition: color var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.workspace-tab:hover {
+  color: var(--text);
+  background: color-mix(in oklab, var(--hover) 80%, transparent);
+}
+
+.workspace-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.workspace-tab-active {
+  color: var(--text);
+  background: var(--card);
+  border-color: color-mix(in oklab, var(--accent) 52%, var(--border));
+  box-shadow: var(--glow-accent);
+}
+
+.workspace-tab-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+}
+
+.workspace-tab-icon-static {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.workspace-tab-icon-airport {
+  color: var(--info);
+  background: var(--info-soft);
+}
+
+.workspace-tab-name {
+  white-space: nowrap;
+}
+
+.workspace-tab-count {
+  composes: text-mono-caption from global;
+  padding: 0 var(--space-6);
+  color: var(--text-faint);
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+}
+
+.workspace-tab-active .workspace-tab-count {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: color-mix(in oklab, var(--accent) 32%, transparent);
+}
+
+.workspace-tab-live {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  background: var(--good);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--good-soft);
+}
+
+.workspace-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-16) var(--space-20) var(--space-20);
+}
+
+.workspace-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-12);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.workspace-info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: center;
+  min-width: 0;
+}
+
+.workspace-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: center;
+}
+
+.workspace-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 210px;
+}
+
+.workspace-search-icon {
+  position: absolute;
+  left: 9px;
+  display: inline-flex;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.workspace-search-input {
+  width: 100%;
+  padding: var(--space-6) var(--space-10) var(--space-6) var(--space-28);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  color: var(--text);
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.workspace-search-input:focus {
+  outline: none;
+  background: var(--card);
+  border-color: var(--accent);
+}
+
+.workspace-empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-32) var(--space-16);
+  font-size: var(--text-sm);
+  color: var(--text-faint);
+}
+
 .test-progress-track {
   width: 100%;
-  height: 2px;
-  margin-bottom: var(--space-8);
+  height: 3px;
   overflow: hidden;
   background: var(--neutral-soft);
   border-radius: var(--radius-pill);
@@ -726,48 +902,6 @@
   background: linear-gradient(90deg var(--in-oklab), var(--accent), var(--info), var(--good));
   border-radius: var(--radius-pill);
   transition: width 220ms ease-out;
-}
-
-.group-panel {
-  display: grid;
-  grid-template-rows: 1fr;
-}
-
-.group-panel[inert] {
-  grid-template-rows: 0fr;
-  opacity: 0;
-}
-
-.group-panel > * {
-  min-height: 0;
-  overflow: clip;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .test-progress-track {
-  width: 100%;
-  height: 2px;
-  margin-bottom: var(--space-8);
-  overflow: hidden;
-  background: var(--neutral-soft);
-  border-radius: var(--radius-pill);
-}
-
-.test-progress-fill {
-  display: block;
-  height: 100%;
-  background: linear-gradient(90deg var(--in-oklab), var(--accent), var(--info), var(--good));
-  border-radius: var(--radius-pill);
-  transition: width 220ms ease-out;
-}
-
-.group-panel {
-    transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
-  }
-
-  .group-toggle svg {
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
 }
 
 .group-items {
@@ -1026,68 +1160,6 @@
 .delay-chip.bad {
   color: var(--bad);
   background: var(--bad-soft);
-}
-
-.group-dots {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-4);
-  width: 100%;
-  padding: var(--space-2) 0;
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-}
-
-.group-dot {
-  position: relative;
-  width: 11px;
-  height: 11px;
-  background: var(--neutral-soft);
-  border-radius: var(--radius-xs);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .group-dot {
-    transition: transform 140ms ease-out;
-  }
-
-  .group-dot:hover {
-    transform: scale(1.25);
-  }
-}
-
-.group-dot.good {
-  background: var(--good);
-}
-
-.group-dot.medium {
-  background: var(--medium);
-}
-
-.group-dot.bad {
-  background: var(--bad);
-}
-
-.group-dot.selected {
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 45%, transparent);
-}
-
-.group-dot.selected::after {
-  position: absolute;
-  inset: 3.5px;
-  content: "";
-  background: var(--bright);
-  border-radius: 50%;
-}
-
-.dot-testing {
-  background: var(--info);
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--info) 40%, transparent);
-}
-
-.dot-fresh {
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--good) 50%, transparent);
 }
 
 /* Header & Subscription Management Dialog */
