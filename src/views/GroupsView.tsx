@@ -14,6 +14,7 @@ import {
   refreshSubscription,
   updateDnsSettings,
   type DnsSettings,
+  type DnsUpdatePayload,
   type EgressInfo,
   type OutboundDetourInfo,
   type SubscriptionProvider,
@@ -30,7 +31,6 @@ import {
   Badge,
   Button,
   Card,
-  Dialog,
   IconButton,
   MenuItem,
   Spinner,
@@ -125,132 +125,17 @@ function EgressIpBox(props: {
   );
 }
 
-function DnsSettingsDialog(props: {
-  settings: DnsSettings;
-  isZh: boolean;
-  saving: boolean;
-  onSave: (payload: {
-    fakeipEnabled: boolean;
-    directDns: string;
-    remoteDns: string;
-    strategy: string;
-  }) => void;
-  onClose: () => void;
-}) {
-  const { isZh } = props;
-  const [fakeipEnabled, setFakeipEnabled] = useState(props.settings.fakeipEnabled);
-  const [directDns, setDirectDns] = useState(props.settings.directDns || "223.5.5.5");
-  const [remoteDns, setRemoteDns] = useState(props.settings.remoteDns || "1.1.1.1");
-  const [strategy, setStrategy] = useState(props.settings.strategy || "ipv4_only");
+const DNS_PRESETS = [
+  { id: "ali-cf", zh: "阿里 + CF (推荐)", en: "AliDNS + Cloudflare", directDns: "223.5.5.5", remoteDns: "1.1.1.1" },
+  { id: "dnspod-google", zh: "腾讯 + Google", en: "DNSPod + Google", directDns: "119.29.29.29", remoteDns: "8.8.8.8" },
+  { id: "ali2-cf", zh: "阿里备用 + CF", en: "AliDNS Alt + CF", directDns: "223.6.6.6", remoteDns: "1.1.1.1" },
+] as const;
 
-  return (
-    <Dialog onClose={props.onClose}>
-      <h3>{isZh ? "DNS 与 FakeIP 设置" : "DNS & FakeIP Settings"}</h3>
-      <div className={styles.dnsForm}>
-        <div className={styles.dnsField}>
-          <span className="field-label">{isZh ? "FakeIP 模式" : "FakeIP Mode"}</span>
-          <AdaptiveSegmented
-            options={[
-              { value: "on", label: isZh ? "开启 FakeIP (秒连)" : "FakeIP On" },
-              { value: "off", label: isZh ? "关闭 (纯 Real-IP)" : "Off (Real-IP)" },
-            ]}
-            value={fakeipEnabled ? "on" : "off"}
-            onChange={(v) => setFakeipEnabled(v === "on")}
-          />
-          <span className={styles.dnsHelp}>
-            {isZh
-              ? `已开启独立 DNS 缓存 + FakeIP TTL=${props.settings.fakeipTtl}s，切换直连自动清系统 DNS 缓存`
-              : `Independent DNS cache + FakeIP TTL=${props.settings.fakeipTtl}s enabled; auto-flushes system DNS on mode switch.`}
-          </span>
-        </div>
-
-        <div className={styles.dnsField}>
-          <label className="field-label" htmlFor="dns-direct-input">
-            {isZh ? "国内 / 直连 DNS" : "Direct / CN DNS"}
-          </label>
-          <input
-            id="dns-direct-input"
-            className="input"
-            type="text"
-            value={directDns}
-            onChange={(e) => setDirectDns(e.target.value)}
-            placeholder="223.5.5.5"
-          />
-          <div className={styles.dnsPresets}>
-            {["223.5.5.5", "119.29.29.29", "223.6.6.6"].map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                className={styles.presetChip}
-                onClick={() => setDirectDns(preset)}
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className={styles.dnsField}>
-          <label className="field-label" htmlFor="dns-remote-input">
-            {isZh ? "海外远程 DNS (DoH)" : "Remote DNS (DoH)"}
-          </label>
-          <input
-            id="dns-remote-input"
-            className="input"
-            type="text"
-            value={remoteDns}
-            onChange={(e) => setRemoteDns(e.target.value)}
-            placeholder="1.1.1.1"
-          />
-          <div className={styles.dnsPresets}>
-            {["1.1.1.1", "8.8.8.8"].map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                className={styles.presetChip}
-                onClick={() => setRemoteDns(preset)}
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className={styles.dnsField}>
-          <span className="field-label">{isZh ? "域名解析策略" : "IP Strategy"}</span>
-          <AdaptiveSegmented
-            options={[
-              { value: "ipv4_only", label: isZh ? "仅 IPv4" : "IPv4 Only" },
-              { value: "prefer_ipv4", label: isZh ? "优先 IPv4" : "Prefer IPv4" },
-            ]}
-            value={strategy}
-            onChange={setStrategy}
-          />
-        </div>
-
-        <div className={styles.dnsActions}>
-          <Button onClick={props.onClose} disabled={props.saving}>
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-          <Button
-            variant="primary"
-            disabled={props.saving || !directDns.trim() || !remoteDns.trim()}
-            onClick={() =>
-              props.onSave({
-                fakeipEnabled,
-                directDns: directDns.trim(),
-                remoteDns: remoteDns.trim(),
-                strategy,
-              })
-            }
-          >
-            {props.saving ? <Spinner /> : null}
-            {isZh ? "保存并应用" : "Save & Apply"}
-          </Button>
-        </div>
-      </div>
-    </Dialog>
+function matchDnsPreset(settings: DnsSettings): string {
+  const found = DNS_PRESETS.find(
+    (p) => p.directDns === settings.directDns && p.remoteDns === settings.remoteDns,
   );
+  return found ? found.id : "custom";
 }
 
 function EgressControlCard(props: {
@@ -266,10 +151,11 @@ function EgressControlCard(props: {
   onSelectLanding: (tag: string) => void;
   onToggleChain: (enable: boolean) => void;
   dnsSettings: DnsSettings | null;
+  dnsSaving: boolean;
   dnsFlushing: boolean;
   dnsFlushed: boolean;
   onFlushDns: () => void;
-  onOpenDnsConfig: () => void;
+  onApplyDns: (patch: DnsUpdatePayload) => void;
   isZh: boolean;
 }) {
   const { groupsByTag, detours, isZh } = props;
@@ -530,54 +416,92 @@ function EgressControlCard(props: {
 
         {props.dnsSettings && (
           <div className={styles.dnsStrip}>
-            <span className={styles.dnsStripText}>
-              <Icon name="dns" size={14} />
-              <span>
-                {normalized === "direct"
-                  ? isZh
-                    ? `DNS：直连 ${props.dnsSettings.directDns}（已绕过 FakeIP）`
-                    : `DNS: Direct ${props.dnsSettings.directDns} (FakeIP bypassed)`
-                  : normalized === "rule"
-                    ? isZh
-                      ? `DNS：国内 ${props.dnsSettings.directDns} · 海外 ${
-                          props.dnsSettings.fakeipEnabled
-                            ? `FakeIP (${props.dnsSettings.fakeipRange})`
-                            : `DoH ${props.dnsSettings.remoteDns}`
-                        }`
-                      : `DNS: CN ${props.dnsSettings.directDns} · Proxy ${
-                          props.dnsSettings.fakeipEnabled
-                            ? `FakeIP (${props.dnsSettings.fakeipRange})`
-                            : `DoH ${props.dnsSettings.remoteDns}`
-                        }`
-                    : isZh
-                      ? `DNS：${
-                          props.dnsSettings.fakeipEnabled
-                            ? `FakeIP (${props.dnsSettings.fakeipRange})`
-                            : `DoH ${props.dnsSettings.remoteDns}`
-                        }`
-                      : `DNS: ${
-                          props.dnsSettings.fakeipEnabled
-                            ? `FakeIP (${props.dnsSettings.fakeipRange})`
-                            : `DoH ${props.dnsSettings.remoteDns}`
-                        }`}
+            <div className={styles.dnsControls}>
+              <span className={styles.dnsLabel}>
+                <Icon name="dns" size={14} />
+                <span>DNS</span>
               </span>
-            </span>
-            <span className={styles.dnsStripActions}>
-              <Button size="small" disabled={props.dnsFlushing} onClick={props.onFlushDns}>
-                {props.dnsFlushing ? <Spinner /> : <Icon name={props.dnsFlushed ? "check" : "sync"} size={14} />}
-                {props.dnsFlushed
+              <AdaptiveSegmented
+                options={[
+                  { value: "fakeip", label: isZh ? "FakeIP 极速" : "FakeIP Fast" },
+                  { value: "realip", label: isZh ? "真实 IP 兼容" : "Real-IP Compat" },
+                ]}
+                value={props.dnsSettings.fakeipEnabled ? "fakeip" : "realip"}
+                onChange={(val) => {
+                  if (props.dnsSaving) return;
+                  const nextFakeip = val === "fakeip";
+                  if (nextFakeip !== props.dnsSettings?.fakeipEnabled) {
+                    props.onApplyDns({ fakeipEnabled: nextFakeip });
+                  }
+                }}
+              />
+              <select
+                className={styles.hopSelect}
+                aria-label={isZh ? "选择 DNS 预设线路" : "Select DNS preset"}
+                disabled={props.dnsSaving}
+                value={matchDnsPreset(props.dnsSettings)}
+                onChange={(e) => {
+                  const preset = DNS_PRESETS.find((p) => p.id === e.target.value);
+                  if (preset) {
+                    props.onApplyDns({
+                      directDns: preset.directDns,
+                      remoteDns: preset.remoteDns,
+                    });
+                  }
+                }}
+              >
+                {DNS_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {isZh ? preset.zh : preset.en}
+                  </option>
+                ))}
+                {matchDnsPreset(props.dnsSettings) === "custom" && (
+                  <option value="custom">
+                    {`${props.dnsSettings.directDns} + ${props.dnsSettings.remoteDns}`}
+                  </option>
+                )}
+              </select>
+              {props.dnsSaving ? (
+                <span className={styles.dnsSaving}>
+                  <Spinner />
+                  <span>{isZh ? "切换中..." : "Applying..."}</span>
+                </span>
+              ) : (
+                <Button size="small" disabled={props.dnsFlushing} onClick={props.onFlushDns}>
+                  {props.dnsFlushing ? <Spinner /> : <Icon name={props.dnsFlushed ? "check" : "sync"} size={14} />}
+                  {props.dnsFlushed ? (isZh ? "已清缓存" : "Flushed") : isZh ? "清缓存" : "Flush DNS"}
+                </Button>
+              )}
+            </div>
+            <div className={styles.dnsCaption}>
+              {normalized === "direct"
+                ? isZh
+                  ? `当前直连：${props.dnsSettings.directDns}（已自动绕过 FakeIP）`
+                  : `Direct: ${props.dnsSettings.directDns} (FakeIP bypassed)`
+                : normalized === "rule"
                   ? isZh
-                    ? "已清缓存"
-                    : "Flushed"
+                    ? `国内 ${props.dnsSettings.directDns} · 海外 ${
+                        props.dnsSettings.fakeipEnabled
+                          ? "FakeIP 秒连"
+                          : `DoH ${props.dnsSettings.remoteDns}`
+                      }`
+                    : `CN ${props.dnsSettings.directDns} · Overseas ${
+                        props.dnsSettings.fakeipEnabled
+                          ? "FakeIP"
+                          : `DoH ${props.dnsSettings.remoteDns}`
+                      }`
                   : isZh
-                    ? "清 DNS 缓存"
-                    : "Flush DNS"}
-              </Button>
-              <Button size="small" onClick={props.onOpenDnsConfig}>
-                <Icon name="tune" size={14} />
-                {isZh ? "DNS 设置" : "DNS Config"}
-              </Button>
-            </span>
+                    ? `全局解析：${
+                        props.dnsSettings.fakeipEnabled
+                          ? `FakeIP 秒连 (${props.dnsSettings.fakeipRange})`
+                          : `DoH ${props.dnsSettings.remoteDns}`
+                      }`
+                    : `Global DNS: ${
+                        props.dnsSettings.fakeipEnabled
+                          ? `FakeIP (${props.dnsSettings.fakeipRange})`
+                          : `DoH ${props.dnsSettings.remoteDns}`
+                      }`}
+            </div>
           </div>
         )}
       </Card>
@@ -600,7 +524,6 @@ export function GroupsView(props: { server: Server }) {
   const [egressLoading, setEgressLoading] = useState(false);
   const [egressNonce, setEgressNonce] = useState(0);
   const [dnsSettings, setDnsSettings] = useState<DnsSettings | null>(null);
-  const [dnsDialogOpen, setDnsDialogOpen] = useState(false);
   const [dnsSaving, setDnsSaving] = useState(false);
   const [dnsFlushing, setDnsFlushing] = useState(false);
   const [dnsFlushed, setDnsFlushed] = useState(false);
@@ -763,17 +686,19 @@ export function GroupsView(props: { server: Server }) {
     }
   };
 
-  const handleSaveDns = async (payload: {
-    fakeipEnabled: boolean;
-    directDns: string;
-    remoteDns: string;
-    strategy: string;
-  }) => {
+  const handleApplyDns = async (patch: DnsUpdatePayload) => {
+    if (dnsSaving || !dnsSettings) {
+      return;
+    }
     setDnsSaving(true);
     try {
-      const updated = await updateDnsSettings(props.server, payload);
+      const updated = await updateDnsSettings(props.server, {
+        fakeipEnabled: patch.fakeipEnabled ?? dnsSettings.fakeipEnabled,
+        directDns: patch.directDns ?? dnsSettings.directDns,
+        remoteDns: patch.remoteDns ?? dnsSettings.remoteDns,
+        strategy: patch.strategy ?? dnsSettings.strategy,
+      });
       setDnsSettings(updated);
-      setDnsDialogOpen(false);
       api.reconnectNow();
       setEgressNonce((n) => n + 1);
     } catch (error) {
@@ -832,20 +757,12 @@ export function GroupsView(props: { server: Server }) {
           onSelectLanding={handleSelectLanding}
           onToggleChain={handleToggleChain}
           dnsSettings={dnsSettings}
+          dnsSaving={dnsSaving}
           dnsFlushing={dnsFlushing}
           dnsFlushed={dnsFlushed}
           onFlushDns={() => void handleFlushDns()}
-          onOpenDnsConfig={() => setDnsDialogOpen(true)}
+          onApplyDns={(patch) => void handleApplyDns(patch)}
           isZh={isZh}
-        />
-      )}
-      {dnsDialogOpen && dnsSettings && (
-        <DnsSettingsDialog
-          settings={dnsSettings}
-          isZh={isZh}
-          saving={dnsSaving}
-          onSave={(payload) => void handleSaveDns(payload)}
-          onClose={() => setDnsDialogOpen(false)}
         />
       )}
       {groups.data.groups.map((group) => {
