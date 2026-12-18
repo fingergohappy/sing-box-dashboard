@@ -6,15 +6,19 @@ import {
   useState,
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 
 import type { Server } from "../api/config";
 import { proxyDisplayType, urlTestDelayTone } from "../api/format";
 import { useStream } from "../api/stream";
 import {
+  addStaticNode,
   addSubscription,
   countryCodeToFlag,
+  deleteStaticNode,
   deleteSubscription,
+  fetchChainState,
   fetchDnsLeak,
   fetchDnsSettings,
   fetchEgressIp,
@@ -25,9 +29,12 @@ import {
   formatTrafficSummary,
   getTrafficUsage,
   refreshSubscription,
+  updateChainHops,
   updateDnsSettings,
   updateInboundMode,
+  type AddStaticNodePayload,
   type AddSubscriptionPayload,
+  type ChainResponse,
   type DnsLeakResult,
   type DnsSettings,
   type DnsUpdatePayload,
@@ -35,6 +42,7 @@ import {
   type InboundMode,
   type InboundSettings,
   type OutboundDetourInfo,
+  type StaticNodeInfo,
   type SubscriptionProvider,
   type SubscriptionRefreshResponse,
 } from "../api/subscriptions";
@@ -63,7 +71,6 @@ import { loadStoredString, saveStoredString } from "../lib/storage";
 import styles from "./GroupsView.module.css";
 import { cx } from "../lib/cx";
 
-const LAST_CHAINED_KEY = "lastChainedOutbound";
 const SORT_BY_DELAY_KEY = "groupsSortByDelay";
 
 function LocateIcon() {
@@ -115,18 +122,6 @@ function resolveLeaf(startTag: string, groupsByTag: Map<string, Group>): { path:
     current = group.selected;
   }
   return { path, leaf: path[path.length - 1] ?? startTag };
-}
-
-function isEntryChained(
-  entryTag: string,
-  groupsByTag: Map<string, Group>,
-  detours: Record<string, OutboundDetourInfo>,
-): boolean {
-  if (!groupsByTag.has(entryTag)) {
-    return false;
-  }
-  const { leaf } = resolveLeaf(entryTag, groupsByTag);
-  return Boolean(detours[leaf]?.detour);
 }
 
 function formatModeLabel(mode: string, isZh: boolean): string {
@@ -228,18 +223,225 @@ function matchDnsPreset(settings: DnsSettings): string {
   return found ? found.id : "custom";
 }
 
+function ChainPipeline(props: {
+  hops: string[];
+  airports: string[];
+  staticNodes: StaticNodeInfo[];
+  groupsByTag: Map<string, Group>;
+  detours: Record<string, OutboundDetourInfo>;
+  chainSaving: boolean;
+  onUpdateChain: (nextHops: string[]) => void;
+  onLocateNode: (groupTag: string, nodeTag: string) => void;
+  isZh: boolean;
+}) {
+  const { hops, airports, staticNodes, groupsByTag, detours, chainSaving, isZh } = props;
+  const [addingHop, setAddingHop] = useState(false);
+
+  useEffect(() => {
+    setAddingHop(false);
+  }, [hops, chainSaving]);
+
+  const staticNodeMap = useMemo(
+    () => new Map(staticNodes.map((n) => [n.tag, n])),
+    [staticNodes],
+  );
+  const airportSet = useMemo(() => new Set(airports), [airports]);
+
+  const unusedStatic = useMemo(
+    () => staticNodes.filter((n) => !hops.includes(n.tag)),
+    [staticNodes, hops],
+  );
+  const unusedAirports = useMemo(
+    () => airports.filter((a) => !hops.includes(a)),
+    [airports, hops],
+  );
+  const canAddMore = hops.length < 3 && (unusedStatic.length > 0 || unusedAirports.length > 0);
+
+  return (
+    <>
+      {hops.map((hop, idx) => {
+        const staticNode = staticNodeMap.get(hop);
+        const isStatic = Boolean(staticNode);
+        const resolved = !isStatic ? resolveLeaf(hop, groupsByTag) : null;
+        const leaf = resolved?.leaf ?? "";
+        const leafGroup =
+          resolved && resolved.path.length >= 2
+            ? resolved.path[resolved.path.length - 2]
+            : hop;
+        const staticServer = staticNode?.server || detours[hop]?.server;
+        const hasOption = isStatic || airportSet.has(hop);
+
+        return (
+          <div key={`${idx}-${hop}`} className={styles.hopSegment}>
+            <FlowConnector active />
+            <div className={cx(styles.flowBox, isStatic ? styles.flowBoxLanding : styles.flowBoxTransit)}>
+              <div className={styles.flowBoxTop}>
+                <span className={styles.flowBoxKind}>
+                  {`HOP ${idx + 1} · ${isStatic ? (isZh ? "静态 IP" : "STATIC IP") : isZh ? "机场" : "AIRPORT"}`}
+                </span>
+                {hops.length > 1 && (
+                  <button
+                    type="button"
+                    className={styles.hopRemoveBtn}
+                    disabled={chainSaving}
+                    title={isZh ? "移除此跳" : "Remove hop"}
+                    aria-label={isZh ? `移除第 ${idx + 1} 跳` : `Remove hop ${idx + 1}`}
+                    onClick={() => props.onUpdateChain(hops.filter((_, i) => i !== idx))}
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                )}
+              </div>
+              <select
+                className={styles.hopSelect}
+                aria-label={isZh ? `选择第 ${idx + 1} 跳节点` : `Select hop ${idx + 1}`}
+                disabled={chainSaving}
+                value={hop}
+                onChange={(e) => {
+                  const next = [...hops];
+                  next[idx] = e.target.value;
+                  props.onUpdateChain(next);
+                }}
+              >
+                {!hasOption && <option value={hop}>{hop}</option>}
+                {staticNodes.length > 0 && (
+                  <optgroup label={isZh ? "静态 IP" : "Static IPs"}>
+                    {staticNodes.map((n) => (
+                      <option
+                        key={n.tag}
+                        value={n.tag}
+                        disabled={hops.includes(n.tag) && n.tag !== hop}
+                      >
+                        {n.tag}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {airports.length > 0 && (
+                  <optgroup label={isZh ? "机场订阅" : "Airports"}>
+                    {airports.map((a) => (
+                      <option
+                        key={a}
+                        value={a}
+                        disabled={hops.includes(a) && a !== hop}
+                      >
+                        {a}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              {isStatic ? (
+                staticServer ? (
+                  <button
+                    type="button"
+                    className={styles.hopSubBtn}
+                    title={isZh ? `点击定位静态 IP：${hop}` : `Locate static IP ${hop}`}
+                    onClick={() => props.onLocateNode("StaticIP", hop)}
+                  >
+                    {staticServer}
+                  </button>
+                ) : null
+              ) : leaf && leaf !== hop ? (
+                <button
+                  type="button"
+                  className={styles.hopSubBtn}
+                  title={isZh ? `点击定位：${leaf}` : `Locate ${leaf}`}
+                  onClick={() => props.onLocateNode(leafGroup, leaf)}
+                >
+                  {leaf}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+      {canAddMore && (
+        <div className={styles.hopSegment}>
+          <FlowConnector active={false} />
+          {!addingHop ? (
+            <button
+              type="button"
+              className={styles.addHopBtn}
+              disabled={chainSaving}
+              title={isZh ? "在链路末尾追加一跳（支持机场或静态 IP）" : "Append another hop"}
+              onClick={() => setAddingHop(true)}
+            >
+              <Icon name="add" size={16} />
+              <span>{isZh ? "加一跳" : "Add Hop"}</span>
+            </button>
+          ) : (
+            <div className={styles.addHopPicker}>
+              <div className={styles.flowBoxTop}>
+                <span className={styles.flowBoxKind}>
+                  {isZh ? `添加第 ${hops.length + 1} 跳` : `ADD HOP ${hops.length + 1}`}
+                </span>
+                <button
+                  type="button"
+                  className={styles.hopRemoveBtn}
+                  aria-label={isZh ? "取消" : "Cancel"}
+                  onClick={() => setAddingHop(false)}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              </div>
+              <select
+                className={styles.hopSelect}
+                aria-label={isZh ? "选择要追加的节点" : "Select hop to add"}
+                autoFocus
+                defaultValue=""
+                disabled={chainSaving}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val) {
+                    setAddingHop(false);
+                    props.onUpdateChain([...hops, val]);
+                  }
+                }}
+              >
+                <option value="" disabled>
+                  {isZh ? "选择静态 IP 或机场..." : "Pick Static IP or Airport..."}
+                </option>
+                {unusedStatic.length > 0 && (
+                  <optgroup label={isZh ? "静态 IP" : "Static IPs"}>
+                    {unusedStatic.map((n) => (
+                      <option key={n.tag} value={n.tag}>
+                        {n.tag}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {unusedAirports.length > 0 && (
+                  <optgroup label={isZh ? "机场订阅" : "Airports"}>
+                    {unusedAirports.map((a) => (
+                      <option key={a} value={a}>
+                        {a}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 function EgressControlCard(props: {
   modeList: string[];
   currentMode: string;
   onModeChange: (mode: string) => void;
   groupsByTag: Map<string, Group>;
   detours: Record<string, OutboundDetourInfo>;
+  chainState: ChainResponse | null;
+  chainSaving: boolean;
+  onUpdateChain: (nextHops: string[]) => void;
   egressLoading: boolean;
   egressInfo: EgressInfo | null;
   onRefreshEgress: () => void;
   onSelectAirport: (tag: string) => void;
-  onSelectLanding: (tag: string) => void;
-  onToggleChain: (enable: boolean) => void;
   dnsSettings: DnsSettings | null;
   dnsSaving: boolean;
   dnsFlushing: boolean;
@@ -255,30 +457,48 @@ function EgressControlCard(props: {
   onLocateNode: (groupTag: string, nodeTag: string) => void;
   isZh: boolean;
 }) {
-  const { groupsByTag, detours, isZh } = props;
+  const { groupsByTag, detours, chainState, isZh } = props;
   const normalized = props.currentMode.toLowerCase();
   const proxyGroup = groupsByTag.get("Proxy");
   const aiGroup = groupsByTag.get("AI");
 
-  const airportOptions = proxyGroup?.items ?? [];
-  const chainedOptions = (aiGroup?.items ?? []).filter((item) => Boolean(detours[item.tag]?.detour));
+  const airportOptions = useMemo(() => proxyGroup?.items ?? [], [proxyGroup]);
   const selectedAirport = proxyGroup?.selected || airportOptions[0]?.tag || "";
   const airportResolved = selectedAirport ? resolveLeaf(selectedAirport, groupsByTag) : { path: [], leaf: "" };
   const airportLeaf = airportResolved.leaf;
   const airportLeafGroup =
     airportResolved.path.length >= 2 ? airportResolved.path[airportResolved.path.length - 2] : selectedAirport;
-  const isChainEnabled = aiGroup !== undefined && Boolean(detours[aiGroup.selected]?.detour);
-  const selectedLanding = isChainEnabled ? aiGroup.selected : "";
-  const landingServer = selectedLanding ? detours[selectedLanding]?.server : undefined;
-  const directAirportTag = !isChainEnabled && aiGroup ? aiGroup.selected : selectedAirport;
-  const directAirportResolved = directAirportTag ? resolveLeaf(directAirportTag, groupsByTag) : { path: [], leaf: "" };
-  const directAirportLeaf = directAirportResolved.leaf;
-  const directAirportLeafGroup =
-    directAirportResolved.path.length >= 2
-      ? directAirportResolved.path[directAirportResolved.path.length - 2]
-      : directAirportTag;
 
-  const canToggleChain = normalized !== "direct" && chainedOptions.length > 0 && airportOptions.length > 0;
+  const airports = useMemo(
+    () =>
+      chainState?.options.airports.length
+        ? chainState.options.airports
+        : airportOptions.map((item) => item.tag),
+    [chainState, airportOptions],
+  );
+  const staticNodes = useMemo(
+    () => chainState?.options.staticNodes ?? [],
+    [chainState],
+  );
+
+  const chainHops = useMemo(() => {
+    if (chainState?.hops?.length) {
+      return chainState.hops;
+    }
+    const aiSel = aiGroup?.selected;
+    if (aiSel && detours[aiSel]?.detour && selectedAirport) {
+      return [selectedAirport, aiSel];
+    }
+    if (aiSel) {
+      return [aiSel];
+    }
+    return selectedAirport ? [selectedAirport] : [];
+  }, [chainState, aiGroup, detours, selectedAirport]);
+
+  const lastHop = chainHops[chainHops.length - 1] ?? "";
+  const lastHopServer =
+    staticNodes.find((n) => n.tag === lastHop)?.server ?? detours[lastHop]?.server;
+
   const pulseTone =
     props.leakResult?.status === "leak"
       ? "danger"
@@ -342,9 +562,15 @@ function EgressControlCard(props: {
                       : "Port Only"}
               </Badge>
             )}
-            {normalized !== "direct" && (
-              <Badge tone={isChainEnabled ? "accent" : "neutral"}>
-                {isChainEnabled ? (isZh ? "链式 A→B" : "Chain A→B") : isZh ? "单跳" : "Single-Hop"}
+            {normalized !== "direct" && chainHops.length > 0 && (
+              <Badge tone={chainHops.length > 1 ? "accent" : "neutral"}>
+                {chainHops.length > 1
+                  ? isZh
+                    ? `${chainHops.length} 跳链式`
+                    : `${chainHops.length}-Hop Chain`
+                  : isZh
+                    ? "单跳"
+                    : "Single-Hop"}
               </Badge>
             )}
             {props.dnsSettings?.fakeipEnabled &&
@@ -352,6 +578,12 @@ function EgressControlCard(props: {
               normalized !== "direct" && (
                 <Badge tone="good">{isZh ? "隐身零泄露" : "Zero-Leak"}</Badge>
               )}
+            {props.chainSaving && (
+              <span className={styles.dnsSaving}>
+                <Spinner />
+                <span>{isZh ? "应用链路中..." : "Applying chain..."}</span>
+              </span>
+            )}
           </div>
         </div>
         {props.egressInfo?.latencyMs ? (
@@ -370,19 +602,6 @@ function EgressControlCard(props: {
               }))}
               value={props.currentMode}
               onChange={props.onModeChange}
-            />
-          </div>
-        )}
-        {canToggleChain && (
-          <div className={styles.controlGroup}>
-            <span className={styles.controlLabel}>{isZh ? "链路方式" : "Path"}</span>
-            <AdaptiveSegmented
-              options={[
-                { value: "chain", label: isZh ? "链式代理 (A→B)" : "Chain (A→B)" },
-                { value: "single", label: isZh ? "单跳机场" : "Single-Hop" },
-              ]}
-              value={isChainEnabled ? "chain" : "single"}
-              onChange={(val) => props.onToggleChain(val === "chain")}
             />
           </div>
         )}
@@ -444,85 +663,23 @@ function EgressControlCard(props: {
               <div className={styles.flowBoxKind}>{isZh ? "LOCAL · 全局" : "GLOBAL"}</div>
               <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
             </div>
-            <FlowConnector active />
-            {isChainEnabled ? (
-              <>
-                <div className={cx(styles.flowBox, styles.flowBoxTransit)}>
-                  <div className={styles.flowBoxKind}>{isZh ? "HOP A · 前置中转" : "HOP A · RELAY"}</div>
-                  <select
-                    className={styles.hopSelect}
-                    aria-label={isZh ? "选择前置中转机场" : "Select relay airport"}
-                    value={selectedAirport}
-                    onChange={(e) => props.onSelectAirport(e.target.value)}
-                  >
-                    {airportOptions.map((item) => (
-                      <option key={item.tag} value={item.tag}>
-                        {item.tag}
-                      </option>
-                    ))}
-                  </select>
-                  {airportLeaf && airportLeaf !== selectedAirport && (
-                    <button
-                      type="button"
-                      className={styles.hopSubBtn}
-                      title={isZh ? `点击定位：${airportLeaf}` : `Locate ${airportLeaf}`}
-                      onClick={() => props.onLocateNode(airportLeafGroup, airportLeaf)}
-                    >
-                      {airportLeaf}
-                    </button>
-                  )}
-                </div>
-                <FlowConnector active />
-                <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
-                  <div className={styles.flowBoxKind}>{isZh ? "HOP B · 落地节点" : "HOP B · LANDING"}</div>
-                  <select
-                    className={styles.hopSelect}
-                    aria-label={isZh ? "选择链式落地节点" : "Select landing node"}
-                    value={selectedLanding}
-                    onChange={(e) => props.onSelectLanding(e.target.value)}
-                  >
-                    {chainedOptions.map((item) => (
-                      <option key={item.tag} value={item.tag}>
-                        {item.tag}
-                      </option>
-                    ))}
-                  </select>
-                  {landingServer && <div className={styles.flowBoxSub}>{landingServer}</div>}
-                </div>
-              </>
-            ) : (
-              <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
-                <div className={styles.flowBoxKind}>{isZh ? "AIRPORT · 单跳出口" : "AIRPORT EXIT"}</div>
-                <select
-                  className={styles.hopSelect}
-                  aria-label={isZh ? "选择出口机场" : "Select exit airport"}
-                  value={directAirportTag}
-                  onChange={(e) => props.onSelectAirport(e.target.value)}
-                >
-                  {airportOptions.map((item) => (
-                    <option key={item.tag} value={item.tag}>
-                      {item.tag}
-                    </option>
-                  ))}
-                </select>
-                {directAirportLeaf && directAirportLeaf !== directAirportTag && (
-                  <button
-                    type="button"
-                    className={styles.hopSubBtn}
-                    title={isZh ? `点击定位：${directAirportLeaf}` : `Locate ${directAirportLeaf}`}
-                    onClick={() => props.onLocateNode(directAirportLeafGroup, directAirportLeaf)}
-                  >
-                    {directAirportLeaf}
-                  </button>
-                )}
-              </div>
-            )}
+            <ChainPipeline
+              hops={chainHops}
+              airports={airports}
+              staticNodes={staticNodes}
+              groupsByTag={groupsByTag}
+              detours={detours}
+              chainSaving={props.chainSaving}
+              onUpdateChain={props.onUpdateChain}
+              onLocateNode={props.onLocateNode}
+              isZh={isZh}
+            />
             <FlowConnector active />
             <EgressIpBox
               label={isZh ? "EXIT · 实测出口 IP" : "EXIT · LIVE IP"}
               loading={props.egressLoading}
               info={props.egressInfo}
-              fallbackIp={landingServer}
+              fallbackIp={lastHopServer}
               isZh={isZh}
               onRefresh={props.onRefreshEgress}
             />
@@ -536,8 +693,8 @@ function EgressControlCard(props: {
                   <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
                 </div>
                 <FlowConnector active />
-                <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
-                  <div className={styles.flowBoxKind}>{isZh ? "HOP A · 机场出口" : "AIRPORT"}</div>
+                <div className={cx(styles.flowBox, styles.flowBoxTransit)}>
+                  <div className={styles.flowBoxKind}>{isZh ? "AIRPORT · 海外出口" : "AIRPORT"}</div>
                   <select
                     className={styles.hopSelect}
                     aria-label={isZh ? "选择海外机场" : "Select overseas airport"}
@@ -574,64 +731,27 @@ function EgressControlCard(props: {
             {aiGroup && (
               <div className={styles.flowTrack}>
                 <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
-                  <div className={styles.flowBoxKind}>{isZh ? "RULE · AI 专线" : "AI DOMAINS"}</div>
+                  <div className={styles.flowBoxKind}>{isZh ? "RULE · AI / 专线" : "AI / CHAIN"}</div>
                   <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
                 </div>
+                <ChainPipeline
+                  hops={chainHops}
+                  airports={airports}
+                  staticNodes={staticNodes}
+                  groupsByTag={groupsByTag}
+                  detours={detours}
+                  chainSaving={props.chainSaving}
+                  onUpdateChain={props.onUpdateChain}
+                  onLocateNode={props.onLocateNode}
+                  isZh={isZh}
+                />
                 <FlowConnector active />
-                {isChainEnabled ? (
-                  <>
-                    <div className={cx(styles.flowBox, styles.flowBoxTransit)}>
-                      <div className={styles.flowBoxKind}>{isZh ? "HOP A · 前置中转" : "HOP A · RELAY"}</div>
-                      <div className={styles.flowBoxMain}>{selectedAirport}</div>
-                      {airportLeaf && airportLeaf !== selectedAirport && (
-                        <div className={styles.flowBoxSub} title={airportLeaf}>
-                          {airportLeaf}
-                        </div>
-                      )}
-                    </div>
-                    <FlowConnector active />
-                    <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
-                      <div className={styles.flowBoxKind}>{isZh ? "HOP B · AI 落地" : "HOP B · AI EXIT"}</div>
-                      <select
-                        className={styles.hopSelect}
-                        aria-label={isZh ? "选择 AI 落地节点" : "Select AI landing node"}
-                        value={selectedLanding}
-                        onChange={(e) => props.onSelectLanding(e.target.value)}
-                      >
-                        {chainedOptions.map((item) => (
-                          <option key={item.tag} value={item.tag}>
-                            {item.tag}
-                          </option>
-                        ))}
-                      </select>
-                      {landingServer && <div className={styles.flowBoxSub}>{landingServer}</div>}
-                    </div>
-                    <FlowConnector active />
-                    <div className={cx(styles.flowBox, styles.flowBoxExit)}>
-                      <div className={styles.flowBoxKind}>{isZh ? "EXIT · AI 出口 IP" : "AI EXIT IP"}</div>
-                      <div className={styles.flowBoxMain}>
-                        <span className={styles.ipValue}>{landingServer || selectedLanding}</span>
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
-                      <div className={styles.flowBoxKind}>{isZh ? "AIRPORT · 直出" : "AIRPORT"}</div>
-                      <div className={styles.flowBoxMain}>{directAirportTag}</div>
-                      {directAirportLeaf && directAirportLeaf !== directAirportTag && (
-                        <div className={styles.flowBoxSub} title={directAirportLeaf}>
-                          {directAirportLeaf}
-                        </div>
-                      )}
-                    </div>
-                    <FlowConnector active />
-                    <div className={cx(styles.flowBox, styles.flowBoxDirect)}>
-                      <div className={styles.flowBoxKind}>{isZh ? "EXIT · 出口" : "EXIT"}</div>
-                      <div className={styles.flowBoxMain}>{isZh ? "同海外出口 IP" : "Same as Overseas"}</div>
-                    </div>
-                  </>
-                )}
+                <div className={cx(styles.flowBox, styles.flowBoxExit)}>
+                  <div className={styles.flowBoxKind}>{isZh ? "EXIT · AI 出口" : "AI EXIT"}</div>
+                  <div className={styles.flowBoxMain}>
+                    <span className={styles.ipValue}>{lastHopServer || lastHop || "--"}</span>
+                  </div>
+                </div>
               </div>
             )}
             <div className={styles.cnHint}>
@@ -824,8 +944,8 @@ function EgressControlCard(props: {
                           ? `本机仅回 FakeIP (${props.dnsSettings.fakeipRange}) 并拦截 HTTPS/AAAA，域名全由落地节点远端解析（${props.dnsSettings.directDns} 仅静默引导机场）。`
                           : `Local FakeIP (${props.dnsSettings.fakeipRange}) + HTTPS/AAAA blocked; domains resolved on remote exit.`
                         : isZh
-                          ? `全局真实 IP：DoH ${props.dnsSettings.remoteDns} 经 ${isChainEnabled ? selectedLanding : directAirportTag} 出口解析。`
-                          : `Global Real-IP: DoH ${props.dnsSettings.remoteDns} via ${isChainEnabled ? selectedLanding : directAirportTag} exit.`
+                          ? `全局真实 IP：DoH ${props.dnsSettings.remoteDns} 经 ${lastHop || selectedAirport} 出口解析。`
+                          : `Global Real-IP: DoH ${props.dnsSettings.remoteDns} via ${lastHop || selectedAirport} exit.`
                       : props.dnsSettings.fakeipEnabled
                         ? isZh
                           ? `国内直连 ${props.dnsSettings.directDns} · 海外/AI 已隐身（FakeIP + 拦截 HTTPS/AAAA）。`
@@ -959,6 +1079,9 @@ export function GroupsView(props: { server: Server }) {
     nonce: number;
   } | null>(null);
   const [subDialogOpen, setSubDialogOpen] = useState(false);
+  const [chainState, setChainState] = useState<ChainResponse | null>(null);
+  const [chainSaving, setChainSaving] = useState(false);
+  const [staticDialogOpen, setStaticDialogOpen] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -966,6 +1089,14 @@ export function GroupsView(props: { server: Server }) {
       if (status && !controller.signal.aborted) {
         setProviders(status.providers);
         setDetours(status.detours ?? {});
+      }
+    });
+    void fetchChainState(props.server, controller.signal).then((state) => {
+      if (state && !controller.signal.aborted) {
+        setChainState(state);
+        if (state.detours) {
+          setDetours(state.detours);
+        }
       }
     });
     void fetchDnsSettings(props.server, controller.signal).then((settings) => {
@@ -992,24 +1123,16 @@ export function GroupsView(props: { server: Server }) {
   );
 
   const normalizedMode = currentMode.toLowerCase();
-  const aiChained = useMemo(
-    () => isEntryChained("AI", groupsByTag, detours),
-    [groupsByTag, detours],
-  );
-
   const aiSelected = groupsByTag.get("AI")?.selected ?? "";
-  useEffect(() => {
-    if (aiSelected && detours[aiSelected]?.detour) {
-      saveStoredString(LAST_CHAINED_KEY, aiSelected);
-    }
-  }, [aiSelected, detours]);
+  const activeChainHops = useMemo(() => chainState?.hops ?? [], [chainState]);
+  const isMultiHop = activeChainHops.length > 1;
 
   const routeFingerprint = useMemo(() => {
     const proxySel = groupsByTag.get("Proxy")?.selected ?? "";
     const proxyLeaf = proxySel ? resolveLeaf(proxySel, groupsByTag).leaf : "";
     const aiLeaf = aiSelected ? resolveLeaf(aiSelected, groupsByTag).leaf : "";
-    return `${normalizedMode}|${proxySel}:${proxyLeaf}|${aiSelected}:${aiLeaf}`;
-  }, [normalizedMode, groupsByTag, aiSelected]);
+    return `${normalizedMode}|${proxySel}:${proxyLeaf}|${aiSelected}:${aiLeaf}|${activeChainHops.join(">")}`;
+  }, [normalizedMode, groupsByTag, aiSelected, activeChainHops]);
 
   useEffect(() => {
     if (groups.data.groups.length === 0) {
@@ -1076,41 +1199,51 @@ export function GroupsView(props: { server: Server }) {
     if (proxyGroup && proxyGroup.selected !== tag) {
       api.selectOutbound("Proxy", tag).catch(showError);
     }
-    const aiGroup = groupsByTag.get("AI");
-    if (aiGroup && !aiChained && aiGroup.items.some((item) => item.tag === tag) && aiGroup.selected !== tag) {
-      api.selectOutbound("AI", tag).catch(showError);
-    }
   };
 
-  const handleSelectLanding = (tag: string) => {
-    saveStoredString(LAST_CHAINED_KEY, tag);
-    api.selectOutbound("AI", tag).catch(showError);
-  };
-
-  const handleToggleChain = (enable: boolean) => {
-    const aiGroup = groupsByTag.get("AI");
-    if (!aiGroup) {
+  const handleUpdateChain = async (nextHops: string[]) => {
+    if (chainSaving || nextHops.length === 0) {
       return;
     }
-    if (enable) {
-      const chained = aiGroup.items.filter((item) => Boolean(detours[item.tag]?.detour));
-      const remembered = loadStoredString(LAST_CHAINED_KEY);
-      const target =
-        (remembered && chained.some((item) => item.tag === remembered) ? remembered : chained[0]?.tag) ?? "";
-      if (target) {
-        api.selectOutbound("AI", target).catch(showError);
+    setChainSaving(true);
+    try {
+      const res = await updateChainHops(props.server, nextHops);
+      setChainState(res);
+      if (res.detours) {
+        setDetours(res.detours);
       }
-      return;
+      if (res.reloaded) {
+        api.reconnectNow();
+      }
+      setEgressNonce((n) => n + 1);
+    } catch (error) {
+      showError(error);
+    } finally {
+      setChainSaving(false);
     }
-    const proxySelected = groupsByTag.get("Proxy")?.selected;
-    const airports = groupsByTag.get("Proxy")?.items ?? [];
-    const target =
-      (proxySelected && aiGroup.items.some((item) => item.tag === proxySelected)
-        ? proxySelected
-        : airports.find((item) => aiGroup.items.some((aiItem) => aiItem.tag === item.tag))?.tag) ?? "";
-    if (target) {
-      api.selectOutbound("AI", target).catch(showError);
+  };
+
+  const handleStaticNodesChanged = (res: ChainResponse) => {
+    setChainState(res);
+    if (res.detours) {
+      setDetours(res.detours);
     }
+    api.reconnectNow();
+    setEgressNonce((n) => n + 1);
+  };
+
+  const handleSelectStaticNode = (tag: string) => {
+    if (chainState?.hops?.length) {
+      const staticSet = new Set(chainState.options.staticNodes.map((n) => n.tag));
+      const staticIdx = chainState.hops.findIndex((h) => staticSet.has(h));
+      if (staticIdx >= 0 && chainState.hops[staticIdx] !== tag) {
+        const next = [...chainState.hops];
+        next[staticIdx] = tag;
+        void handleUpdateChain(next);
+        return;
+      }
+    }
+    api.selectOutbound("StaticIP", tag).catch(showError);
   };
 
   const handleRefresh = async (providerName?: string) => {
@@ -1204,6 +1337,11 @@ export function GroupsView(props: { server: Server }) {
     if (res.detours) {
       setDetours(res.detours);
     }
+    void fetchChainState(props.server).then((state) => {
+      if (state) {
+        setChainState(state);
+      }
+    });
     api.reconnectNow();
     setEgressNonce((n) => n + 1);
   };
@@ -1228,13 +1366,14 @@ export function GroupsView(props: { server: Server }) {
 
   const handleLocateCurrentActive = () => {
     if (normalizedMode === "global") {
-      const aiGroup = groupsByTag.get("AI");
-      if (aiGroup?.selected) {
-        if (aiChained) {
-          triggerLocate("AI", aiGroup.selected);
+      const lastHop = activeChainHops[activeChainHops.length - 1] || aiSelected;
+      if (lastHop) {
+        const isStatic = chainState?.options.staticNodes.some((n) => n.tag === lastHop);
+        if (isStatic && groupsByTag.has("StaticIP")) {
+          triggerLocate("StaticIP", lastHop);
           return;
         }
-        const resolved = resolveLeaf("AI", groupsByTag);
+        const resolved = resolveLeaf(lastHop, groupsByTag);
         if (resolved.path.length >= 2) {
           triggerLocate(resolved.path[resolved.path.length - 2], resolved.leaf);
           return;
@@ -1247,11 +1386,25 @@ export function GroupsView(props: { server: Server }) {
         return;
       }
     }
-    const first = groups.data.groups.find((g) => Boolean(g.selected));
+    const first = groups.data.groups.find((g) => g.tag !== "AI" && Boolean(g.selected));
     if (first?.selected) {
       triggerLocate(first.tag, first.selected);
     }
   };
+
+  const visibleGroups = useMemo(() => {
+    const filtered = groups.data.groups.filter((g) => g.tag !== "AI");
+    const rank = (tag: string) => (tag === "StaticIP" ? 0 : tag === "Proxy" ? 1 : 2);
+    return filtered
+      .map((group, idx) => ({ group, idx }))
+      .sort((a, b) => {
+        const ra = rank(a.group.tag);
+        const rb = rank(b.group.tag);
+        if (ra !== rb) return ra - rb;
+        return a.idx - b.idx;
+      })
+      .map((entry) => entry.group);
+  }, [groups.data.groups]);
 
   return (
     <div className="page">
@@ -1283,6 +1436,16 @@ export function GroupsView(props: { server: Server }) {
                     ? "Fastest"
                     : "Sort Fastest"}
               </Button>
+              {(chainState !== null || groupsByTag.has("StaticIP")) && (
+                <Button
+                  size="small"
+                  disabled={chainSaving}
+                  onClick={() => setStaticDialogOpen(true)}
+                >
+                  <Icon name="add" size={16} />
+                  {isZh ? "静态 IP" : "Static IP"}
+                </Button>
+              )}
               {providers.length > 0 && (
                 <>
                   <Button
@@ -1316,6 +1479,15 @@ export function GroupsView(props: { server: Server }) {
           onChanged={handleSubscriptionChanged}
         />
       )}
+      {staticDialogOpen && (
+        <ManageStaticNodesDialog
+          server={props.server}
+          staticNodes={chainState?.options.staticNodes ?? []}
+          isZh={isZh}
+          onClose={() => setStaticDialogOpen(false)}
+          onChanged={handleStaticNodesChanged}
+        />
+      )}
       <StreamStates
         snapshot={groups}
         loaded={groups.data.loaded}
@@ -1341,12 +1513,13 @@ export function GroupsView(props: { server: Server }) {
           }}
           groupsByTag={groupsByTag}
           detours={detours}
+          chainState={chainState}
+          chainSaving={chainSaving}
+          onUpdateChain={(nextHops) => void handleUpdateChain(nextHops)}
           egressLoading={egressLoading}
           egressInfo={egressInfo}
           onRefreshEgress={() => setEgressNonce((n) => n + 1)}
           onSelectAirport={handleSelectAirport}
-          onSelectLanding={handleSelectLanding}
-          onToggleChain={handleToggleChain}
           dnsSettings={dnsSettings}
           dnsSaving={dnsSaving}
           dnsFlushing={dnsFlushing}
@@ -1363,32 +1536,31 @@ export function GroupsView(props: { server: Server }) {
           isZh={isZh}
         />
       )}
-      {groups.data.groups.map((group) => {
+      {visibleGroups.map((group) => {
         const provider = providersByName.get(group.tag);
-        const roleBadge =
-          normalizedMode === "global" && group.tag === "AI"
-            ? { label: isZh ? "全局出口" : "Global Exit", tone: "good" as const }
-            : normalizedMode === "global" && group.tag === "Proxy" && aiChained
-              ? { label: isZh ? "链式前置" : "Chain Relay", tone: "info" as const }
-              : normalizedMode === "rule" && group.tag === "Proxy"
-                ? {
-                    label: aiChained
-                      ? isZh
-                        ? "海外出口 · 链式前置"
-                        : "Rule Exit · Relay"
-                      : isZh
-                        ? "海外出口"
-                        : "Rule Exit",
-                    tone: "good" as const,
-                  }
-                : normalizedMode === "rule" && group.tag === "AI"
-                  ? { label: isZh ? "AI 出口" : "AI Exit", tone: "info" as const }
-                  : null;
+        const isStaticPool = group.tag === "StaticIP";
+        const roleBadge = isStaticPool
+          ? { label: isZh ? "落地节点池" : "Static Pool", tone: "info" as const }
+          : normalizedMode === "global" && group.tag === "Proxy" && isMultiHop
+            ? { label: isZh ? "链式前置" : "Chain Relay", tone: "info" as const }
+            : normalizedMode === "rule" && group.tag === "Proxy"
+              ? {
+                  label: isMultiHop
+                    ? isZh
+                      ? "海外出口 · 链式前置"
+                      : "Rule Exit · Relay"
+                    : isZh
+                      ? "海外出口"
+                      : "Rule Exit",
+                  tone: "good" as const,
+                }
+              : null;
         return (
           <GroupCard
             key={group.tag}
             group={group}
-            isCore={group.tag === "Proxy" || group.tag === "AI"}
+            displayName={isStaticPool ? (isZh ? "静态 IP" : "Static IPs") : undefined}
+            isCore={isStaticPool || group.tag === "Proxy"}
             roleBadge={roleBadge}
             detours={detours}
             provider={provider}
@@ -1402,6 +1574,22 @@ export function GroupsView(props: { server: Server }) {
             refreshing={refreshingTarget === group.tag || (refreshingTarget === "__all__" && provider !== undefined)}
             refreshDisabled={refreshingTarget !== null}
             onRefresh={provider ? () => void handleRefresh(group.tag) : undefined}
+            onSelectOverride={isStaticPool ? handleSelectStaticNode : undefined}
+            extraAction={
+              isStaticPool ? (
+                <Button
+                  size="small"
+                  disabled={chainSaving}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setStaticDialogOpen(true);
+                  }}
+                >
+                  <Icon name="add" size={14} />
+                  {isZh ? "管理" : "Manage"}
+                </Button>
+              ) : undefined
+            }
           />
         );
       })}
@@ -1411,6 +1599,7 @@ export function GroupsView(props: { server: Server }) {
 
 function GroupCard(props: {
   group: Group;
+  displayName?: string;
   isCore?: boolean;
   roleBadge?: { label: string; tone: "good" | "info" } | null;
   detours: Record<string, OutboundDetourInfo>;
@@ -1421,6 +1610,8 @@ function GroupCard(props: {
   refreshing?: boolean;
   refreshDisabled?: boolean;
   onRefresh?: () => void;
+  onSelectOverride?: (tag: string) => void;
+  extraAction?: ReactNode;
 }) {
   const api = useApi();
   const { t, language } = useI18n();
@@ -1709,6 +1900,10 @@ function GroupCard(props: {
     if (!group.selectable || item.tag === selected) {
       return;
     }
+    if (props.onSelectOverride) {
+      props.onSelectOverride(item.tag);
+      return;
+    }
     setPendingSelection(item.tag);
     api.selectOutbound(group.tag, item.tag).catch((error: unknown) => {
       setPendingSelection(null);
@@ -1721,7 +1916,7 @@ function GroupCard(props: {
       <Card
         title={
           <span className={styles.groupTitle}>
-            <span className={styles.groupName}>{group.tag}</span>
+            <span className={styles.groupName}>{props.displayName ?? group.tag}</span>
             {props.roleBadge && <Badge tone={props.roleBadge.tone}>{props.roleBadge.label}</Badge>}
             {testProgress && (
               <Badge tone="info">
@@ -1767,6 +1962,7 @@ function GroupCard(props: {
                 <LocateIcon />
               </button>
             )}
+            {props.extraAction}
             <Badge>{group.items.length}</Badge>
             <IconButton
               className={styles.groupTest}
@@ -2202,6 +2398,364 @@ function ManageSubscriptionsDialog(props: {
                         : undefined
                     }
                     onClick={() => void handleDelete(p.name)}
+                  >
+                    {isDeleting ? <Spinner /> : <Icon name="delete" size={14} />}
+                    {isConfirming ? (isZh ? "确认删除?" : "Confirm?") : isZh ? "删除" : "Delete"}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+const SS_METHODS = [
+  "aes-256-gcm",
+  "aes-128-gcm",
+  "chacha20-ietf-poly1305",
+  "2022-blake3-aes-256-gcm",
+  "2022-blake3-aes-128-gcm",
+] as const;
+
+function ManageStaticNodesDialog(props: {
+  server: Server;
+  staticNodes: StaticNodeInfo[];
+  isZh: boolean;
+  onClose: () => void;
+  onChanged: (res: ChainResponse) => void;
+}) {
+  const { isZh, staticNodes } = props;
+  const [inputMode, setInputMode] = useState<"uri" | "manual">("uri");
+  const [uriText, setUriText] = useState("");
+  const [name, setName] = useState("");
+  const [proto, setProto] = useState<"socks5" | "ss">("socks5");
+  const [serverHost, setServerHost] = useState("");
+  const [port, setPort] = useState("1080");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [method, setMethod] = useState<string>(SS_METHODS[0]);
+  const [submitting, setSubmitting] = useState(false);
+  const [deletingTag, setDeletingTag] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const busy = submitting || deletingTag !== null;
+
+  const handleAdd = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    let payload: AddStaticNodePayload;
+    if (inputMode === "uri") {
+      const trimmedUri = uriText.trim();
+      if (!trimmedUri) {
+        setErrorMsg(isZh ? "请粘贴节点链接或 sing-box JSON" : "Please paste a node URI or sing-box JSON");
+        return;
+      }
+      payload = {
+        uri: trimmedUri,
+        name: name.trim() || undefined,
+      };
+    } else {
+      const trimmedName = name.trim();
+      const trimmedServer = serverHost.trim();
+      const parsedPort = Number.parseInt(port, 10);
+      if (!trimmedName) {
+        setErrorMsg(isZh ? "请输入节点名称" : "Please enter a node name");
+        return;
+      }
+      if (!trimmedServer) {
+        setErrorMsg(isZh ? "请输入服务器 IP 或域名" : "Please enter server host or IP");
+        return;
+      }
+      if (!Number.isFinite(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+        setErrorMsg(isZh ? "端口需为 1-65535 之间的数字" : "Port must be between 1 and 65535");
+        return;
+      }
+      if (proto === "ss" && !password) {
+        setErrorMsg(isZh ? "Shadowsocks 节点必须填写密码" : "Password is required for Shadowsocks");
+        return;
+      }
+      payload = {
+        name: trimmedName,
+        type: proto,
+        server: trimmedServer,
+        port: parsedPort,
+        username: proto === "socks5" ? username.trim() || undefined : undefined,
+        password: password || undefined,
+        method: proto === "ss" ? method : undefined,
+      };
+    }
+
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      const res = await addStaticNode(props.server, payload);
+      props.onChanged(res);
+      setUriText("");
+      setName("");
+      setServerHost("");
+      setUsername("");
+      setPassword("");
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDelete = async (tag: string) => {
+    if (busy) {
+      return;
+    }
+    if (confirmDelete !== tag) {
+      setConfirmDelete(tag);
+      return;
+    }
+    setErrorMsg(null);
+    setDeletingTag(tag);
+    try {
+      const res = await deleteStaticNode(props.server, tag);
+      setConfirmDelete(null);
+      props.onChanged(res);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDeletingTag(null);
+    }
+  };
+
+  return (
+    <Dialog onClose={() => !busy && props.onClose()} className={styles.subDialog}>
+      <div className={styles.subDialogHead}>
+        <h3>{isZh ? "管理静态 IP 落地节点" : "Manage Static IP Nodes"}</h3>
+        <IconButton
+          aria-label={isZh ? "关闭" : "Close"}
+          disabled={busy}
+          onClick={props.onClose}
+        >
+          <Icon name="close" size={18} />
+        </IconButton>
+      </div>
+      <p className={styles.subDialogHint}>
+        {isZh
+          ? "添加的静态 IP 会自动加入「静态 IP」节点池，可在出口中枢任意编排为单跳直连或链式落地。"
+          : "Added static IPs join the Static IP pool and can be composed as single-hop or chained exits."}
+      </p>
+
+      <div className={styles.subModeRow}>
+        <span className={styles.subModeLabel}>{isZh ? "添加方式" : "Input Mode"}</span>
+        <div className={styles.subModePills}>
+          <button
+            type="button"
+            className={cx(styles.subModeBtn, inputMode === "uri" && styles.subModeBtnActive)}
+            disabled={busy}
+            onClick={() => {
+              setInputMode("uri");
+              setErrorMsg(null);
+            }}
+          >
+            {isZh ? "粘贴节点链接" : "Paste URI / JSON"}
+          </button>
+          <button
+            type="button"
+            className={cx(styles.subModeBtn, inputMode === "manual" && styles.subModeBtnActive)}
+            disabled={busy}
+            onClick={() => {
+              setInputMode("manual");
+              setErrorMsg(null);
+            }}
+          >
+            {isZh ? "手动填写" : "Manual"}
+          </button>
+        </div>
+      </div>
+
+      <form className={styles.subForm} onSubmit={(e) => void handleAdd(e)}>
+        {inputMode === "uri" ? (
+          <>
+            <Field label={isZh ? "节点链接或 sing-box JSON" : "Node URI or sing-box JSON"}>
+              <textarea
+                className={cx("input", styles.staticTextarea)}
+                rows={3}
+                value={uriText}
+                disabled={busy}
+                placeholder={
+                  isZh
+                    ? "支持 socks5:// / ss:// / vless:// / trojan:// / hysteria2:// / vmess:// / tuic:// 或 sing-box JSON"
+                    : "socks5://, ss://, vless://, trojan://, hysteria2://, vmess://, tuic:// or sing-box JSON"
+                }
+                onChange={(e) => setUriText(e.target.value)}
+              />
+            </Field>
+            <Field label={isZh ? "自定义名称（可选，默认取链接 # 备注）" : "Custom Name (optional)"}>
+              <input
+                type="text"
+                className="input"
+                value={name}
+                disabled={busy}
+                placeholder={isZh ? "例如：us-home-vps" : "e.g. us-home-vps"}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </Field>
+          </>
+        ) : (
+          <>
+            <div className={styles.subModeRow}>
+              <span className={styles.subModeLabel}>{isZh ? "协议" : "Protocol"}</span>
+              <div className={styles.subModePills}>
+                <button
+                  type="button"
+                  className={cx(styles.subModeBtn, proto === "socks5" && styles.subModeBtnActive)}
+                  disabled={busy}
+                  onClick={() => setProto("socks5")}
+                >
+                  SOCKS5
+                </button>
+                <button
+                  type="button"
+                  className={cx(styles.subModeBtn, proto === "ss" && styles.subModeBtnActive)}
+                  disabled={busy}
+                  onClick={() => setProto("ss")}
+                >
+                  Shadowsocks
+                </button>
+              </div>
+            </div>
+            <Field label={isZh ? "节点名称" : "Node Name"}>
+              <input
+                type="text"
+                className="input"
+                value={name}
+                disabled={busy}
+                placeholder={isZh ? "例如：us-vps" : "e.g. us-vps"}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </Field>
+            <div className={styles.staticTwoCol}>
+              <Field label={isZh ? "服务器地址" : "Server"}>
+                <input
+                  type="text"
+                  className="input"
+                  value={serverHost}
+                  disabled={busy}
+                  placeholder="1.2.3.4"
+                  onChange={(e) => setServerHost(e.target.value)}
+                />
+              </Field>
+              <Field label={isZh ? "端口" : "Port"}>
+                <input
+                  type="number"
+                  className="input"
+                  value={port}
+                  disabled={busy}
+                  min={1}
+                  max={65535}
+                  onChange={(e) => setPort(e.target.value)}
+                />
+              </Field>
+            </div>
+            {proto === "socks5" ? (
+              <div className={styles.staticTwoCol}>
+                <Field label={isZh ? "用户名（可选）" : "Username (optional)"}>
+                  <input
+                    type="text"
+                    className="input"
+                    value={username}
+                    disabled={busy}
+                    onChange={(e) => setUsername(e.target.value)}
+                  />
+                </Field>
+                <Field label={isZh ? "密码（可选）" : "Password (optional)"}>
+                  <input
+                    type="password"
+                    className="input"
+                    value={password}
+                    disabled={busy}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                </Field>
+              </div>
+            ) : (
+              <div className={styles.staticTwoCol}>
+                <Field label={isZh ? "加密方式" : "Cipher Method"}>
+                  <select
+                    className={styles.hopSelect}
+                    value={method}
+                    disabled={busy}
+                    onChange={(e) => setMethod(e.target.value)}
+                  >
+                    {SS_METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label={isZh ? "密码" : "Password"}>
+                  <input
+                    type="password"
+                    className="input"
+                    value={password}
+                    disabled={busy}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                </Field>
+              </div>
+            )}
+          </>
+        )}
+        {errorMsg && <div className={styles.subError}>{errorMsg}</div>}
+        <div className={styles.subFormActions}>
+          <Button type="button" disabled={busy} onClick={props.onClose}>
+            {isZh ? "关闭" : "Close"}
+          </Button>
+          <Button type="submit" variant="primary" disabled={busy}>
+            {submitting ? <Spinner /> : <Icon name="add" size={16} />}
+            {submitting
+              ? isZh
+                ? "添加并应用..."
+                : "Adding..."
+              : isZh
+                ? "添加到静态 IP 池"
+                : "Add Static IP"}
+          </Button>
+        </div>
+      </form>
+
+      {staticNodes.length > 0 && (
+        <div className={styles.subListSection}>
+          <div className={styles.subListTitle}>
+            {isZh ? `当前静态 IP (${staticNodes.length})` : `Current Static IPs (${staticNodes.length})`}
+          </div>
+          <div className={styles.subList}>
+            {staticNodes.map((node) => {
+              const isDeleting = deletingTag === node.tag;
+              const isConfirming = confirmDelete === node.tag;
+              const endpoint = node.server ? `${node.server}${node.serverPort ? `:${node.serverPort}` : ""}` : "";
+              return (
+                <div key={node.tag} className={styles.subListItem}>
+                  <div className={styles.subListInfo}>
+                    <span className={styles.subListName}>{node.tag}</span>
+                    <Badge tone="neutral">{proxyDisplayType(node.type)}</Badge>
+                    {endpoint && <span className={styles.subListCount}>{endpoint}</span>}
+                  </div>
+                  <Button
+                    size="small"
+                    variant={isConfirming ? "danger" : undefined}
+                    disabled={busy || staticNodes.length <= 1}
+                    title={
+                      staticNodes.length <= 1
+                        ? isZh
+                          ? "至少保留一个静态 IP 节点"
+                          : "Keep at least one static IP node"
+                        : undefined
+                    }
+                    onClick={() => void handleDelete(node.tag)}
                   >
                     {isDeleting ? <Spinner /> : <Icon name="delete" size={14} />}
                     {isConfirming ? (isZh ? "确认删除?" : "Confirm?") : isZh ? "删除" : "Delete"}

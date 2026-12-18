@@ -98,6 +98,39 @@ export interface DnsLeakResult {
   error?: string;
 }
 
+export interface StaticNodeInfo {
+  tag: string;
+  type: string;
+  server?: string;
+  serverPort?: number;
+  detour?: string;
+}
+
+export interface ChainOptions {
+  airports: string[];
+  staticNodes: StaticNodeInfo[];
+}
+
+export interface ChainResponse {
+  ok: boolean;
+  hops: string[];
+  reloaded?: boolean;
+  options: ChainOptions;
+  detours?: Record<string, OutboundDetourInfo>;
+  error?: string;
+}
+
+export interface AddStaticNodePayload {
+  uri?: string;
+  name?: string;
+  type?: "socks5" | "ss";
+  server?: string;
+  port?: number;
+  method?: string;
+  username?: string;
+  password?: string;
+}
+
 export interface SubscriptionStatusResponse {
   ok: boolean;
   running: boolean;
@@ -360,6 +393,110 @@ export async function fetchDnsLeak(
   } catch {
     return null;
   }
+}
+
+export async function fetchChainState(
+  server: Server,
+  signal?: AbortSignal,
+): Promise<ChainResponse | null> {
+  const endpoint = buildRefreshEndpoint(server.url, "/chain");
+  if (!endpoint) {
+    return null;
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: "GET",
+      headers: authHeaders(server),
+      signal,
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data = (await res.json()) as ChainResponse;
+    return data?.ok === true ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateChainHops(
+  server: Server,
+  hops: string[],
+): Promise<ChainResponse> {
+  const endpoint = buildRefreshEndpoint(server.url, "/chain");
+  if (!endpoint) {
+    throw new Error("Invalid server URL");
+  }
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      ...authHeaders(server),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ hops }),
+  });
+  let data: ChainResponse | null = null;
+  try {
+    data = (await res.json()) as ChainResponse;
+  } catch {
+    // Fall back to HTTP status.
+  }
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function addStaticNode(
+  server: Server,
+  payload: AddStaticNodePayload,
+): Promise<ChainResponse> {
+  const endpoint = buildRefreshEndpoint(server.url, "/static-nodes");
+  if (!endpoint) {
+    throw new Error("Invalid server URL");
+  }
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      ...authHeaders(server),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  let data: ChainResponse | null = null;
+  try {
+    data = (await res.json()) as ChainResponse;
+  } catch {
+    // Fall back to HTTP status.
+  }
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function deleteStaticNode(
+  server: Server,
+  tag: string,
+): Promise<ChainResponse> {
+  const endpoint = buildRefreshEndpoint(server.url, `/static-nodes?tag=${encodeURIComponent(tag)}`);
+  if (!endpoint) {
+    throw new Error("Invalid server URL");
+  }
+  const res = await fetch(endpoint, {
+    method: "DELETE",
+    headers: authHeaders(server),
+  });
+  let data: ChainResponse | null = null;
+  try {
+    data = (await res.json()) as ChainResponse;
+  } catch {
+    // Fall back to HTTP status.
+  }
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
 }
 
 export async function fetchInboundSettings(
