@@ -61,6 +61,19 @@ export interface DnsUpdatePayload {
   strategy?: string;
 }
 
+export type InboundMode = "tun" | "system" | "port";
+
+export interface InboundSettings {
+  ok: boolean;
+  mode: InboundMode;
+  tunEnabled: boolean;
+  systemProxy: boolean;
+  mixedPort?: number;
+  socksPort?: number;
+  httpPort?: number;
+  error?: string;
+}
+
 export interface SubscriptionStatusResponse {
   ok: boolean;
   running: boolean;
@@ -299,6 +312,58 @@ export async function flushDnsCache(server: Server): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function fetchInboundSettings(
+  server: Server,
+  signal?: AbortSignal,
+): Promise<InboundSettings | null> {
+  const endpoint = buildRefreshEndpoint(server.url, "/inbound");
+  if (!endpoint) {
+    return null;
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: "GET",
+      headers: authHeaders(server),
+      signal,
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data = (await res.json()) as InboundSettings;
+    return data?.ok === true ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateInboundMode(
+  server: Server,
+  mode: InboundMode,
+): Promise<InboundSettings> {
+  const endpoint = buildRefreshEndpoint(server.url, "/inbound");
+  if (!endpoint) {
+    throw new Error("Invalid server URL");
+  }
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      ...authHeaders(server),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ mode }),
+  });
+  let data: InboundSettings | null = null;
+  try {
+    data = (await res.json()) as InboundSettings;
+  } catch {
+    // Fall back to HTTP status.
+  }
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
 }
 
 export function countryCodeToFlag(code?: string): string {

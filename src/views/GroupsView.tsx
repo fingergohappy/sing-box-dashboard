@@ -17,16 +17,20 @@ import {
   deleteSubscription,
   fetchDnsSettings,
   fetchEgressIp,
+  fetchInboundSettings,
   fetchSubscriptionStatus,
   flushDnsCache,
   formatSubClock,
   formatTrafficSummary,
   refreshSubscription,
   updateDnsSettings,
+  updateInboundMode,
   type AddSubscriptionPayload,
   type DnsSettings,
   type DnsUpdatePayload,
   type EgressInfo,
+  type InboundMode,
+  type InboundSettings,
   type OutboundDetourInfo,
   type SubscriptionProvider,
   type SubscriptionRefreshResponse,
@@ -182,6 +186,9 @@ function EgressControlCard(props: {
   dnsFlushed: boolean;
   onFlushDns: () => void;
   onApplyDns: (patch: DnsUpdatePayload) => void;
+  inboundSettings: InboundSettings | null;
+  inboundSaving: boolean;
+  onSwitchInbound: (mode: InboundMode) => void;
   isZh: boolean;
 }) {
   const { groupsByTag, detours, isZh } = props;
@@ -227,6 +234,29 @@ function EgressControlCard(props: {
               value={isChainEnabled ? "chain" : "single"}
               onChange={(val) => props.onToggleChain(val === "chain")}
             />
+          )}
+          {props.inboundSettings && (
+            <AdaptiveSegmented
+              options={[
+                { value: "tun", label: isZh ? "TUN 全局" : "TUN" },
+                { value: "system", label: isZh ? "系统代理" : "System Proxy" },
+                { value: "port", label: isZh ? "仅端口" : "Port Only" },
+              ]}
+              value={props.inboundSettings.mode}
+              onChange={(val) => {
+                if (props.inboundSaving) return;
+                const next = val as InboundMode;
+                if (next !== props.inboundSettings?.mode) {
+                  props.onSwitchInbound(next);
+                }
+              }}
+            />
+          )}
+          {props.inboundSaving && (
+            <span className={styles.dnsSaving}>
+              <Spinner />
+              <span>{isZh ? "切换模式中..." : "Switching..."}</span>
+            </span>
           )}
         </div>
 
@@ -442,11 +472,44 @@ function EgressControlCard(props: {
 
         {props.dnsSettings && (
           <div className={styles.dnsStrip}>
-            <div className={styles.dnsControls}>
-              <span className={styles.dnsLabel}>
-                <Icon name="dns" size={14} />
-                <span>DNS</span>
-              </span>
+            {props.inboundSettings && props.inboundSettings.mode !== "tun" ? (
+              <>
+                <div className={styles.dnsControls}>
+                  <span className={styles.dnsLabel}>
+                    <Icon name="dns" size={14} />
+                    <span>DNS</span>
+                  </span>
+                  <Badge tone={props.inboundSettings.mode === "system" ? "info" : "neutral"}>
+                    {props.inboundSettings.mode === "system"
+                      ? isZh
+                        ? `系统代理 · :${props.inboundSettings.mixedPort || 7890}`
+                        : `System Proxy · :${props.inboundSettings.mixedPort || 7890}`
+                      : isZh
+                        ? `仅端口 · :${props.inboundSettings.mixedPort || 7890} / :${props.inboundSettings.socksPort || 7891}`
+                        : `Port Only · :${props.inboundSettings.mixedPort || 7890} / :${props.inboundSettings.socksPort || 7891}`}
+                  </Badge>
+                  <Button size="small" disabled={props.dnsFlushing} onClick={props.onFlushDns}>
+                    {props.dnsFlushing ? <Spinner /> : <Icon name={props.dnsFlushed ? "check" : "sync"} size={14} />}
+                    {props.dnsFlushed ? (isZh ? "已清缓存" : "Flushed") : isZh ? "清缓存" : "Flush DNS"}
+                  </Button>
+                </div>
+                <div className={styles.dnsCaption}>
+                  {props.inboundSettings.mode === "system"
+                    ? isZh
+                      ? `系统代理模式：浏览器等代理流量经 127.0.0.1:${props.inboundSettings.mixedPort || 7890} 由远端落地解析（零泄露），系统 DNS 已恢复默认网卡（无需 FakeIP）`
+                      : `System proxy: proxied apps resolve remotely via 127.0.0.1:${props.inboundSettings.mixedPort || 7890}; system DNS restored to default interface`
+                    : isZh
+                      ? `仅本地端口：未开启 TUN 也未修改系统代理/DNS，仅向手动指向 127.0.0.1:${props.inboundSettings.mixedPort || 7890} (Mixed) / :${props.inboundSettings.socksPort || 7891} (SOCKS5) 的应用提供代理`
+                      : `Port-only: TUN & system proxy off; point apps manually to 127.0.0.1:${props.inboundSettings.mixedPort || 7890} (Mixed) or :${props.inboundSettings.socksPort || 7891} (SOCKS5)`}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className={styles.dnsControls}>
+                  <span className={styles.dnsLabel}>
+                    <Icon name="dns" size={14} />
+                    <span>DNS</span>
+                  </span>
               {normalized !== "direct" && (
                 <AdaptiveSegmented
                   options={[
@@ -603,7 +666,9 @@ function EgressControlCard(props: {
                     : isZh
                       ? `国内直连 ${props.dnsSettings.directDns} · 海外 DoH ${props.dnsSettings.remoteDns}（AI 域名经落地解析）`
                       : `CN Direct ${props.dnsSettings.directDns} · Overseas DoH ${props.dnsSettings.remoteDns} (AI via landing)`}
-            </div>
+                </div>
+              </>
+            )}
           </div>
         )}
       </Card>
@@ -629,6 +694,8 @@ export function GroupsView(props: { server: Server }) {
   const [dnsSaving, setDnsSaving] = useState(false);
   const [dnsFlushing, setDnsFlushing] = useState(false);
   const [dnsFlushed, setDnsFlushed] = useState(false);
+  const [inboundSettings, setInboundSettings] = useState<InboundSettings | null>(null);
+  const [inboundSaving, setInboundSaving] = useState(false);
   const [subDialogOpen, setSubDialogOpen] = useState(false);
 
   useEffect(() => {
@@ -642,6 +709,11 @@ export function GroupsView(props: { server: Server }) {
     void fetchDnsSettings(props.server, controller.signal).then((settings) => {
       if (settings && !controller.signal.aborted) {
         setDnsSettings(settings);
+      }
+    });
+    void fetchInboundSettings(props.server, controller.signal).then((settings) => {
+      if (settings && !controller.signal.aborted) {
+        setInboundSettings(settings);
       }
     });
     return () => controller.abort();
@@ -811,6 +883,23 @@ export function GroupsView(props: { server: Server }) {
     }
   };
 
+  const handleSwitchInbound = async (mode: InboundMode) => {
+    if (inboundSaving) {
+      return;
+    }
+    setInboundSaving(true);
+    try {
+      const updated = await updateInboundMode(props.server, mode);
+      setInboundSettings(updated);
+      api.reconnectNow();
+      setEgressNonce((n) => n + 1);
+    } catch (error) {
+      showError(error);
+    } finally {
+      setInboundSaving(false);
+    }
+  };
+
   const handleSubscriptionChanged = (res: SubscriptionRefreshResponse) => {
     if (Array.isArray(res.providers)) {
       setProviders(res.providers);
@@ -895,6 +984,9 @@ export function GroupsView(props: { server: Server }) {
           dnsFlushed={dnsFlushed}
           onFlushDns={() => void handleFlushDns()}
           onApplyDns={(patch) => void handleApplyDns(patch)}
+          inboundSettings={inboundSettings}
+          inboundSaving={inboundSaving}
+          onSwitchInbound={(mode) => void handleSwitchInbound(mode)}
           isZh={isZh}
         />
       )}
