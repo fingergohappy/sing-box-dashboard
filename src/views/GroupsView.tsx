@@ -4,10 +4,13 @@ import type { Server } from "../api/config";
 import { proxyDisplayType, urlTestDelayTone } from "../api/format";
 import { useStream } from "../api/stream";
 import {
+  countryCodeToFlag,
+  fetchEgressIp,
   fetchSubscriptionStatus,
   formatSubClock,
   formatTrafficSummary,
   refreshSubscription,
+  type EgressInfo,
   type OutboundDetourInfo,
   type SubscriptionProvider,
 } from "../api/subscriptions";
@@ -29,14 +32,11 @@ import {
   useContextMenu,
 } from "../components/ui";
 import type { Group, GroupItem } from "../gen/daemon/started_service_pb";
+import { loadStoredString, saveStoredString } from "../lib/storage";
 import styles from "./GroupsView.module.css";
 import { cx } from "../lib/cx";
 
-interface RouteHop {
-  role: "transit" | "exit";
-  label: string;
-  server?: string;
-}
+const LAST_CHAINED_KEY = "lastChainedOutbound";
 
 function resolveLeaf(startTag: string, groupsByTag: Map<string, Group>): { path: string[]; leaf: string } {
   const path: string[] = [];
@@ -54,37 +54,6 @@ function resolveLeaf(startTag: string, groupsByTag: Map<string, Group>): { path:
   return { path, leaf: path[path.length - 1] ?? startTag };
 }
 
-function formatHopLabel(path: string[]): string {
-  if (path.length >= 3) {
-    return `${path[path.length - 2]} · ${path[path.length - 1]}`;
-  }
-  if (path.length === 2) {
-    return path[0] === "Proxy" || path[0] === "AI" ? path[1] : `${path[0]} · ${path[1]}`;
-  }
-  return path[0] ?? "";
-}
-
-function resolvePacketHops(
-  entryTag: string,
-  groupsByTag: Map<string, Group>,
-  detours: Record<string, OutboundDetourInfo>,
-  depth = 0,
-  visited = new Set<string>(),
-): RouteHop[] {
-  const { path, leaf } = resolveLeaf(entryTag, groupsByTag);
-  const detourMeta = detours[leaf];
-  const exitLabel = formatHopLabel(path);
-  if (detourMeta?.detour && !visited.has(detourMeta.detour) && depth < 4) {
-    const nextVisited = new Set(visited);
-    nextVisited.add(detourMeta.detour);
-    const upstream = resolvePacketHops(detourMeta.detour, groupsByTag, detours, depth + 1, nextVisited).map(
-      (hop): RouteHop => ({ ...hop, role: "transit" }),
-    );
-    return [...upstream, { role: "exit", label: exitLabel, server: detourMeta.server }];
-  }
-  return [{ role: "exit", label: exitLabel, server: detourMeta?.server }];
-}
-
 function isEntryChained(
   entryTag: string,
   groupsByTag: Map<string, Group>,
@@ -93,119 +62,334 @@ function isEntryChained(
   if (!groupsByTag.has(entryTag)) {
     return false;
   }
-  return resolvePacketHops(entryTag, groupsByTag, detours).length > 1;
+  const { leaf } = resolveLeaf(entryTag, groupsByTag);
+  return Boolean(detours[leaf]?.detour);
 }
 
-function HopFlow(props: { hops: RouteHop[]; isZh: boolean }) {
-  const { hops, isZh } = props;
+function formatModeLabel(mode: string, isZh: boolean): string {
+  if (!isZh) {
+    return mode;
+  }
+  const lower = mode.toLowerCase();
+  if (lower === "rule") return "分流 Rule";
+  if (lower === "global") return "全局 Global";
+  if (lower === "direct") return "直连 Direct";
+  return mode;
+}
+
+function EgressIpBox(props: {
+  label: string;
+  loading: boolean;
+  info: EgressInfo | null;
+  fallbackIp?: string;
+  isZh: boolean;
+  onRefresh?: () => void;
+}) {
+  const { info, loading, fallbackIp, isZh } = props;
+  const flag = countryCodeToFlag(info?.countryCode);
+  const ipText = info?.ip || fallbackIp || (loading ? (isZh ? "检测中..." : "Checking...") : "--");
+  const geoParts = [info?.city, info?.country, info?.isp].filter(Boolean);
+  const geoText = geoParts.length > 0 ? geoParts.join(" · ") : info?.latencyMs ? `${info.latencyMs}ms` : "";
+
   return (
-    <span className={styles.hopFlow}>
-      <span className={cx(styles.hopPill, styles.hopLocal)}>{isZh ? "本机" : "Local"}</span>
-      {hops.map((hop, index) => (
-        <span key={`${hop.role}-${hop.label}-${index}`} className={styles.hopStep}>
-          <span className={styles.hopArrow}>→</span>
-          <span
-            className={cx(
-              styles.hopPill,
-              hop.role === "transit" ? styles.hopTransit : styles.hopExit,
-            )}
+    <div className={cx(styles.flowBox, styles.flowBoxExit)}>
+      <div className={styles.flowBoxTop}>
+        <span className={styles.flowBoxKind}>{props.label}</span>
+        {props.onRefresh && (
+          <button
+            type="button"
+            className={styles.ipRefreshBtn}
+            title={isZh ? "重新检测出口 IP" : "Re-check exit IP"}
+            disabled={loading}
+            onClick={props.onRefresh}
           >
-            {hop.role === "transit"
-              ? `${isZh ? "中转" : "Relay"}: ${hop.label}`
-              : `${isZh ? "出口" : "Exit"}: ${hop.label}${hop.server ? ` (${hop.server})` : ""}`}
-          </span>
-        </span>
-      ))}
-    </span>
+            {loading ? <Spinner /> : <Icon name="sync" size={14} />}
+          </button>
+        )}
+      </div>
+      <div className={styles.flowBoxMain}>
+        {flag && <span className={styles.flag}>{flag}</span>}
+        <span className={styles.ipValue}>{ipText}</span>
+      </div>
+      {geoText && (
+        <div className={styles.flowBoxSub} title={geoText}>
+          {geoText}
+        </div>
+      )}
+    </div>
   );
 }
 
-function DirectFlow(props: { isZh: boolean }) {
-  return (
-    <span className={styles.hopFlow}>
-      <span className={cx(styles.hopPill, styles.hopLocal)}>{props.isZh ? "本机" : "Local"}</span>
-      <span className={styles.hopStep}>
-        <span className={styles.hopArrow}>→</span>
-        <span className={cx(styles.hopPill, styles.hopDirect)}>
-          {props.isZh ? "直连 (Direct)" : "Direct"}
-        </span>
-      </span>
-    </span>
-  );
-}
-
-function ActiveRouteSummary(props: {
-  mode: string;
+function EgressControlCard(props: {
+  modeList: string[];
+  currentMode: string;
+  onModeChange: (mode: string) => void;
   groupsByTag: Map<string, Group>;
   detours: Record<string, OutboundDetourInfo>;
+  egressLoading: boolean;
+  egressInfo: EgressInfo | null;
+  onRefreshEgress: () => void;
+  onSelectAirport: (tag: string) => void;
+  onSelectLanding: (tag: string) => void;
+  onToggleChain: (enable: boolean) => void;
   isZh: boolean;
 }) {
   const { groupsByTag, detours, isZh } = props;
-  const normalized = props.mode.toLowerCase();
-
-  if (normalized === "direct") {
-    return (
-      <div className={styles.routeSummary}>
-        <div className={styles.routeRow}>
-          <span className={styles.routeLabel}>{isZh ? "全部流量" : "All Traffic"}</span>
-          <DirectFlow isZh={isZh} />
-        </div>
-      </div>
-    );
-  }
-
-  const aiGroup = groupsByTag.get("AI");
+  const normalized = props.currentMode.toLowerCase();
   const proxyGroup = groupsByTag.get("Proxy");
+  const aiGroup = groupsByTag.get("AI");
 
-  if (normalized === "global") {
-    const entryTag = aiGroup ? "AI" : groupsByTag.has("GLOBAL") ? "GLOBAL" : Array.from(groupsByTag.keys())[0];
-    if (!entryTag) {
-      return null;
-    }
-    const hops = resolvePacketHops(entryTag, groupsByTag, detours);
-    return (
-      <div className={styles.routeSummary}>
-        <div className={styles.routeRow}>
-          <span className={styles.routeLabel}>{isZh ? "全局流量" : "Global"}</span>
-          <HopFlow hops={hops} isZh={isZh} />
-        </div>
-      </div>
-    );
-  }
+  const airportOptions = proxyGroup?.items ?? [];
+  const chainedOptions = (aiGroup?.items ?? []).filter((item) => Boolean(detours[item.tag]?.detour));
+  const selectedAirport = proxyGroup?.selected || airportOptions[0]?.tag || "";
+  const airportLeaf = selectedAirport ? resolveLeaf(selectedAirport, groupsByTag).leaf : "";
+  const isChainEnabled = aiGroup !== undefined && Boolean(detours[aiGroup.selected]?.detour);
+  const selectedLanding = isChainEnabled ? aiGroup.selected : "";
+  const landingServer = selectedLanding ? detours[selectedLanding]?.server : undefined;
+  const directAirportTag = !isChainEnabled && aiGroup ? aiGroup.selected : selectedAirport;
+  const directAirportLeaf = directAirportTag ? resolveLeaf(directAirportTag, groupsByTag).leaf : "";
 
-  if (normalized === "rule") {
-    return (
-      <div className={styles.routeSummary}>
-        {proxyGroup && (
-          <div className={styles.routeRow}>
-            <span className={styles.routeLabel}>{isZh ? "海外默认" : "Proxy"}</span>
-            <HopFlow hops={resolvePacketHops("Proxy", groupsByTag, detours)} isZh={isZh} />
-          </div>
-        )}
-        {aiGroup && (
-          <div className={styles.routeRow}>
-            <span className={styles.routeLabel}>{isZh ? "AI 域名" : "AI"}</span>
-            <HopFlow hops={resolvePacketHops("AI", groupsByTag, detours)} isZh={isZh} />
-          </div>
-        )}
-        <div className={styles.routeRow}>
-          <span className={styles.routeLabel}>{isZh ? "国内流量" : "CN"}</span>
-          <DirectFlow isZh={isZh} />
-        </div>
-      </div>
-    );
-  }
+  const canToggleChain = normalized !== "direct" && chainedOptions.length > 0 && airportOptions.length > 0;
 
-  const firstTag = Array.from(groupsByTag.keys())[0];
-  if (!firstTag) {
-    return null;
-  }
   return (
-    <div className={styles.routeSummary}>
-      <div className={styles.routeRow}>
-        <span className={styles.routeLabel}>{props.mode}</span>
-        <HopFlow hops={resolvePacketHops(firstTag, groupsByTag, detours)} isZh={isZh} />
-      </div>
+    <div className={styles.modeCard}>
+      <Card
+        icon="route"
+        title={isZh ? "出口路径与链式代理" : "Egress & Chain Proxy"}
+      >
+        <div className={styles.controlBar}>
+          {props.modeList.length > 1 && (
+            <AdaptiveSegmented
+              options={props.modeList.map((mode) => ({
+                value: mode,
+                label: formatModeLabel(mode, isZh),
+              }))}
+              value={props.currentMode}
+              onChange={props.onModeChange}
+            />
+          )}
+          {canToggleChain && (
+            <AdaptiveSegmented
+              options={[
+                { value: "chain", label: isZh ? "链式代理 (A→B)" : "Chain (A→B)" },
+                { value: "single", label: isZh ? "单跳机场" : "Single-Hop" },
+              ]}
+              value={isChainEnabled ? "chain" : "single"}
+              onChange={(val) => props.onToggleChain(val === "chain")}
+            />
+          )}
+        </div>
+
+        <div className={styles.routeSummary}>
+          {normalized === "direct" ? (
+            <div className={styles.flowTrack}>
+              <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
+                <div className={styles.flowBoxKind}>{isZh ? "起点" : "Source"}</div>
+                <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
+              </div>
+              <span className={styles.flowArrow}>→</span>
+              <div className={cx(styles.flowBox, styles.flowBoxDirect)}>
+                <div className={styles.flowBoxKind}>{isZh ? "模式" : "Mode"}</div>
+                <div className={styles.flowBoxMain}>{isZh ? "直连 Direct" : "Direct"}</div>
+                <div className={styles.flowBoxSub}>{isZh ? "不经过任何代理" : "Bypass all proxies"}</div>
+              </div>
+              <span className={styles.flowArrow}>→</span>
+              <EgressIpBox
+                label={isZh ? "当前公网 IP" : "Public IP"}
+                loading={props.egressLoading}
+                info={props.egressInfo}
+                isZh={isZh}
+                onRefresh={props.onRefreshEgress}
+              />
+            </div>
+          ) : normalized === "global" ? (
+            <div className={styles.flowTrack}>
+              <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
+                <div className={styles.flowBoxKind}>{isZh ? "全局流量" : "Global"}</div>
+                <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
+              </div>
+              <span className={styles.flowArrow}>→</span>
+              {isChainEnabled ? (
+                <>
+                  <div className={cx(styles.flowBox, styles.flowBoxTransit)}>
+                    <div className={styles.flowBoxKind}>{isZh ? "A · 前置中转" : "A · Relay"}</div>
+                    <select
+                      className={styles.hopSelect}
+                      aria-label={isZh ? "选择前置中转机场" : "Select relay airport"}
+                      value={selectedAirport}
+                      onChange={(e) => props.onSelectAirport(e.target.value)}
+                    >
+                      {airportOptions.map((item) => (
+                        <option key={item.tag} value={item.tag}>
+                          {item.tag}
+                        </option>
+                      ))}
+                    </select>
+                    {airportLeaf && airportLeaf !== selectedAirport && (
+                      <div className={styles.flowBoxSub} title={airportLeaf}>
+                        {airportLeaf}
+                      </div>
+                    )}
+                  </div>
+                  <span className={styles.flowArrow}>→</span>
+                  <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
+                    <div className={styles.flowBoxKind}>{isZh ? "B · 落地节点" : "B · Landing"}</div>
+                    <select
+                      className={styles.hopSelect}
+                      aria-label={isZh ? "选择链式落地节点" : "Select landing node"}
+                      value={selectedLanding}
+                      onChange={(e) => props.onSelectLanding(e.target.value)}
+                    >
+                      {chainedOptions.map((item) => (
+                        <option key={item.tag} value={item.tag}>
+                          {item.tag}
+                        </option>
+                      ))}
+                    </select>
+                    {landingServer && <div className={styles.flowBoxSub}>{landingServer}</div>}
+                  </div>
+                </>
+              ) : (
+                <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
+                  <div className={styles.flowBoxKind}>{isZh ? "机场出口 (单跳)" : "Airport Exit"}</div>
+                  <select
+                    className={styles.hopSelect}
+                    aria-label={isZh ? "选择出口机场" : "Select exit airport"}
+                    value={directAirportTag}
+                    onChange={(e) => props.onSelectAirport(e.target.value)}
+                  >
+                    {airportOptions.map((item) => (
+                      <option key={item.tag} value={item.tag}>
+                        {item.tag}
+                      </option>
+                    ))}
+                  </select>
+                  {directAirportLeaf && directAirportLeaf !== directAirportTag && (
+                    <div className={styles.flowBoxSub} title={directAirportLeaf}>
+                      {directAirportLeaf}
+                    </div>
+                  )}
+                </div>
+              )}
+              <span className={styles.flowArrow}>→</span>
+              <EgressIpBox
+                label={isZh ? "实测出口 IP" : "Live Exit IP"}
+                loading={props.egressLoading}
+                info={props.egressInfo}
+                fallbackIp={landingServer}
+                isZh={isZh}
+                onRefresh={props.onRefreshEgress}
+              />
+            </div>
+          ) : (
+            <div className={styles.ruleTracks}>
+              {proxyGroup && (
+                <div className={styles.flowTrack}>
+                  <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
+                    <div className={styles.flowBoxKind}>{isZh ? "海外默认" : "Overseas"}</div>
+                    <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
+                  </div>
+                  <span className={styles.flowArrow}>→</span>
+                  <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
+                    <div className={styles.flowBoxKind}>{isZh ? "A · 机场出口" : "A · Airport"}</div>
+                    <select
+                      className={styles.hopSelect}
+                      aria-label={isZh ? "选择海外机场" : "Select overseas airport"}
+                      value={selectedAirport}
+                      onChange={(e) => props.onSelectAirport(e.target.value)}
+                    >
+                      {airportOptions.map((item) => (
+                        <option key={item.tag} value={item.tag}>
+                          {item.tag}
+                        </option>
+                      ))}
+                    </select>
+                    {airportLeaf && airportLeaf !== selectedAirport && (
+                      <div className={styles.flowBoxSub} title={airportLeaf}>
+                        {airportLeaf}
+                      </div>
+                    )}
+                  </div>
+                  <span className={styles.flowArrow}>→</span>
+                  <EgressIpBox
+                    label={isZh ? "海外实测 IP" : "Live Exit IP"}
+                    loading={props.egressLoading}
+                    info={props.egressInfo}
+                    isZh={isZh}
+                    onRefresh={props.onRefreshEgress}
+                  />
+                </div>
+              )}
+              {aiGroup && (
+                <div className={styles.flowTrack}>
+                  <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
+                    <div className={styles.flowBoxKind}>{isZh ? "AI 域名" : "AI Domains"}</div>
+                    <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
+                  </div>
+                  <span className={styles.flowArrow}>→</span>
+                  {isChainEnabled ? (
+                    <>
+                      <div className={cx(styles.flowBox, styles.flowBoxTransit)}>
+                        <div className={styles.flowBoxKind}>{isZh ? "A · 前置中转" : "A · Relay"}</div>
+                        <div className={styles.flowBoxMain}>{selectedAirport}</div>
+                        {airportLeaf && airportLeaf !== selectedAirport && (
+                          <div className={styles.flowBoxSub} title={airportLeaf}>
+                            {airportLeaf}
+                          </div>
+                        )}
+                      </div>
+                      <span className={styles.flowArrow}>→</span>
+                      <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
+                        <div className={styles.flowBoxKind}>{isZh ? "B · AI 落地" : "B · AI Exit"}</div>
+                        <select
+                          className={styles.hopSelect}
+                          aria-label={isZh ? "选择 AI 落地节点" : "Select AI landing node"}
+                          value={selectedLanding}
+                          onChange={(e) => props.onSelectLanding(e.target.value)}
+                        >
+                          {chainedOptions.map((item) => (
+                            <option key={item.tag} value={item.tag}>
+                              {item.tag}
+                            </option>
+                          ))}
+                        </select>
+                        {landingServer && <div className={styles.flowBoxSub}>{landingServer}</div>}
+                      </div>
+                      <span className={styles.flowArrow}>→</span>
+                      <div className={cx(styles.flowBox, styles.flowBoxExit)}>
+                        <div className={styles.flowBoxKind}>{isZh ? "AI 出口 IP" : "AI Exit IP"}</div>
+                        <div className={styles.flowBoxMain}>
+                          <span className={styles.ipValue}>{landingServer || selectedLanding}</span>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
+                        <div className={styles.flowBoxKind}>{isZh ? "机场直出" : "Airport"}</div>
+                        <div className={styles.flowBoxMain}>{directAirportTag}</div>
+                        {directAirportLeaf && directAirportLeaf !== directAirportTag && (
+                          <div className={styles.flowBoxSub} title={directAirportLeaf}>
+                            {directAirportLeaf}
+                          </div>
+                        )}
+                      </div>
+                      <span className={styles.flowArrow}>→</span>
+                      <div className={cx(styles.flowBox, styles.flowBoxDirect)}>
+                        <div className={styles.flowBoxKind}>{isZh ? "出口" : "Exit"}</div>
+                        <div className={styles.flowBoxMain}>{isZh ? "同海外出口 IP" : "Same as Overseas"}</div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+              <div className={styles.cnHint}>
+                {isZh ? "国内流量：本机 → 直连 (Direct)" : "CN Traffic: Local → Direct"}
+              </div>
+            </div>
+          )}
+        </div>
+      </Card>
     </div>
   );
 }
@@ -221,6 +405,9 @@ export function GroupsView(props: { server: Server }) {
   const [providers, setProviders] = useState<SubscriptionProvider[]>([]);
   const [detours, setDetours] = useState<Record<string, OutboundDetourInfo>>({});
   const [refreshingTarget, setRefreshingTarget] = useState<string | null>(null);
+  const [egressInfo, setEgressInfo] = useState<EgressInfo | null>(null);
+  const [egressLoading, setEgressLoading] = useState(false);
+  const [egressNonce, setEgressNonce] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -248,6 +435,87 @@ export function GroupsView(props: { server: Server }) {
     () => isEntryChained("AI", groupsByTag, detours),
     [groupsByTag, detours],
   );
+
+  const aiSelected = groupsByTag.get("AI")?.selected ?? "";
+  useEffect(() => {
+    if (aiSelected && detours[aiSelected]?.detour) {
+      saveStoredString(LAST_CHAINED_KEY, aiSelected);
+    }
+  }, [aiSelected, detours]);
+
+  const routeFingerprint = useMemo(() => {
+    const proxySel = groupsByTag.get("Proxy")?.selected ?? "";
+    const proxyLeaf = proxySel ? resolveLeaf(proxySel, groupsByTag).leaf : "";
+    const aiLeaf = aiSelected ? resolveLeaf(aiSelected, groupsByTag).leaf : "";
+    return `${normalizedMode}|${proxySel}:${proxyLeaf}|${aiSelected}:${aiLeaf}`;
+  }, [normalizedMode, groupsByTag, aiSelected]);
+
+  useEffect(() => {
+    if (groups.data.groups.length === 0) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setEgressLoading(true);
+      void fetchEgressIp(props.server, controller.signal)
+        .then((info) => {
+          if (!controller.signal.aborted) {
+            setEgressInfo(info);
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setEgressLoading(false);
+          }
+        });
+    }, 350);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [props.server, routeFingerprint, egressNonce, groups.data.groups.length]);
+
+  const handleSelectAirport = (tag: string) => {
+    const proxyGroup = groupsByTag.get("Proxy");
+    if (proxyGroup && proxyGroup.selected !== tag) {
+      api.selectOutbound("Proxy", tag).catch(showError);
+    }
+    const aiGroup = groupsByTag.get("AI");
+    if (aiGroup && !aiChained && aiGroup.items.some((item) => item.tag === tag) && aiGroup.selected !== tag) {
+      api.selectOutbound("AI", tag).catch(showError);
+    }
+  };
+
+  const handleSelectLanding = (tag: string) => {
+    saveStoredString(LAST_CHAINED_KEY, tag);
+    api.selectOutbound("AI", tag).catch(showError);
+  };
+
+  const handleToggleChain = (enable: boolean) => {
+    const aiGroup = groupsByTag.get("AI");
+    if (!aiGroup) {
+      return;
+    }
+    if (enable) {
+      const chained = aiGroup.items.filter((item) => Boolean(detours[item.tag]?.detour));
+      const remembered = loadStoredString(LAST_CHAINED_KEY);
+      const target =
+        (remembered && chained.some((item) => item.tag === remembered) ? remembered : chained[0]?.tag) ?? "";
+      if (target) {
+        api.selectOutbound("AI", target).catch(showError);
+      }
+      return;
+    }
+    const proxySelected = groupsByTag.get("Proxy")?.selected;
+    const airports = groupsByTag.get("Proxy")?.items ?? [];
+    const target =
+      (proxySelected && aiGroup.items.some((item) => item.tag === proxySelected)
+        ? proxySelected
+        : airports.find((item) => aiGroup.items.some((aiItem) => aiItem.tag === item.tag))?.tag) ?? "";
+    if (target) {
+      api.selectOutbound("AI", target).catch(showError);
+    }
+  };
 
   const handleRefresh = async (providerName?: string) => {
     if (refreshingTarget !== null) {
@@ -301,30 +569,27 @@ export function GroupsView(props: { server: Server }) {
         emptyIcon="folder"
         emptyMessage={t("Empty groups")}
       />
-      {modeList.length > 1 && (
-        <div className={styles.modeCard}>
-          <Card icon="route" title={t("Mode")}>
-            <AdaptiveSegmented
-              options={modeList.map((mode) => ({ value: mode, label: mode }))}
-              value={currentMode}
-              onChange={(mode) => {
-                setPendingMode(mode);
-                api.setClashMode(mode).catch((error: unknown) => {
-                  setPendingMode(null);
-                  showError(error);
-                });
-              }}
-            />
-            {groups.data.groups.length > 0 && (
-              <ActiveRouteSummary
-                mode={currentMode}
-                groupsByTag={groupsByTag}
-                detours={detours}
-                isZh={isZh}
-              />
-            )}
-          </Card>
-        </div>
+      {(modeList.length > 1 || groups.data.groups.length > 0) && (
+        <EgressControlCard
+          modeList={modeList}
+          currentMode={currentMode}
+          onModeChange={(mode) => {
+            setPendingMode(mode);
+            api.setClashMode(mode).catch((error: unknown) => {
+              setPendingMode(null);
+              showError(error);
+            });
+          }}
+          groupsByTag={groupsByTag}
+          detours={detours}
+          egressLoading={egressLoading}
+          egressInfo={egressInfo}
+          onRefreshEgress={() => setEgressNonce((n) => n + 1)}
+          onSelectAirport={handleSelectAirport}
+          onSelectLanding={handleSelectLanding}
+          onToggleChain={handleToggleChain}
+          isZh={isZh}
+        />
       )}
       {groups.data.groups.map((group) => {
         const provider = providersByName.get(group.tag);

@@ -6,77 +6,167 @@
   margin-bottom: var(--space-14);
 }
 
+.control-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-10);
+  align-items: center;
+}
+
 .route-summary {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  gap: var(--space-10);
   padding-top: var(--space-12);
   margin-top: var(--space-12);
   border-top: 1px solid var(--border);
 }
 
-.route-row {
+.rule-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.flow-track {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-8);
-  align-items: center;
-  font-size: var(--text-sm);
+  align-items: stretch;
 }
 
-.route-label {
-  flex-shrink: 0;
-  font-weight: var(--weight-medium);
-  color: var(--text-secondary);
-}
-
-.hop-flow {
+.flow-arrow {
   display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--space-4);
   align-items: center;
-  min-width: 0;
-}
-
-.hop-step {
-  display: inline-flex;
-  gap: var(--space-4);
-  align-items: center;
-  max-width: 100%;
-}
-
-.hop-arrow {
+  font-size: var(--text-base);
   color: var(--text-faint);
 }
 
-.hop-pill {
-  composes: text-mono-caption from global;
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  padding: var(--space-2) var(--space-8);
-  overflow-wrap: anywhere;
-  border-radius: var(--radius-pill);
+.flow-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  justify-content: center;
+  min-width: 112px;
+  max-width: 260px;
+  padding: var(--space-8) var(--space-12);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
 }
 
-.hop-local {
-  color: var(--text-secondary);
+.flow-box-local {
+  min-width: 78px;
+}
+
+.flow-box-transit {
+  background: var(--info-soft);
+  border-color: var(--info);
+}
+
+.flow-box-landing {
+  background: var(--accent-soft);
+  border-color: var(--border-strong);
+}
+
+.flow-box-exit {
+  min-width: 165px;
+  background: var(--good-soft);
+  border-color: var(--good);
+}
+
+.flow-box-direct {
   background: var(--neutral-soft);
 }
 
-.hop-transit {
-  color: var(--info);
-  background: var(--info-soft);
+.flow-box-top {
+  display: flex;
+  gap: var(--space-6);
+  align-items: center;
+  justify-content: space-between;
 }
 
-.hop-exit {
+.flow-box-kind {
+  composes: text-mono-caption from global;
+  color: var(--text-secondary);
+}
+
+.flow-box-main {
+  display: inline-flex;
+  gap: var(--space-6);
+  align-items: center;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  color: var(--text);
+}
+
+.flow-box-sub {
+  composes: text-mono-caption from global;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.hop-select {
+  max-width: 100%;
+  padding: var(--space-2) var(--space-20) var(--space-2) var(--space-6);
+  font-family: inherit;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  color: var(--text);
+  appearance: none;
+  cursor: pointer;
+  background-color: var(--card);
+  background-image: var(--select-arrow);
+  background-repeat: no-repeat;
+  background-position: right 4px center;
+  background-size: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.hop-select:hover {
+  border-color: var(--border-strong);
+}
+
+.flag {
+  flex-shrink: 0;
+}
+
+.ip-value {
+  font-family: var(--font-mono);
+  font-size: var(--text-base);
   font-weight: var(--weight-semibold);
   color: var(--good);
-  background: var(--good-soft);
 }
 
-.hop-direct {
-  color: var(--text-secondary);
-  background: var(--neutral-soft);
+.ip-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: var(--good);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-xs);
+}
+
+.ip-refresh-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.ip-refresh-btn:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.cn-hint {
+  composes: text-mono-caption from global;
+  color: var(--text-faint);
 }
 
 .item-chain {

@@ -20,6 +20,17 @@ export interface OutboundDetourInfo {
   server?: string;
 }
 
+export interface EgressInfo {
+  ok: boolean;
+  ip?: string;
+  country?: string;
+  countryCode?: string;
+  city?: string;
+  isp?: string;
+  latencyMs?: number;
+  error?: string;
+}
+
 export interface SubscriptionStatusResponse {
   ok: boolean;
   running: boolean;
@@ -114,6 +125,41 @@ export async function refreshSubscription(
     throw new Error(data?.error || `HTTP ${res.status}`);
   }
   return data;
+}
+
+export async function fetchEgressIp(
+  server: Server,
+  signal?: AbortSignal,
+): Promise<EgressInfo | null> {
+  const endpoint = buildRefreshEndpoint(server.url, "/egress");
+  if (!endpoint) {
+    return null;
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: "GET",
+      headers: authHeaders(server),
+      signal,
+    });
+    const data = (await res.json()) as EgressInfo;
+    if (!res.ok || !data || data.ok !== true || !data.ip) {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export function countryCodeToFlag(code?: string): string {
+  if (!code || !/^[A-Za-z]{2}$/.test(code)) {
+    return "";
+  }
+  const upper = code.toUpperCase();
+  return String.fromCodePoint(
+    0x1f1e6 + upper.charCodeAt(0) - 65,
+    0x1f1e6 + upper.charCodeAt(1) - 65,
+  );
 }
 
 export function formatSubClock(iso?: string): string {
