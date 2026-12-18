@@ -242,6 +242,9 @@
 }
 
 .flow-box-transit {
+  flex: 1 1 200px;
+  min-width: 190px;
+  max-width: 300px;
   background: linear-gradient(
     180deg var(--in-oklab),
     color-mix(in oklab, var(--info-soft) 90%, var(--card)),
@@ -252,6 +255,9 @@
 }
 
 .flow-box-landing {
+  flex: 1 1 200px;
+  min-width: 190px;
+  max-width: 300px;
   background: linear-gradient(
     180deg var(--in-oklab),
     color-mix(in oklab, var(--accent-soft) 92%, var(--card)),
@@ -414,12 +420,22 @@
   flex-direction: column;
   gap: var(--space-6);
   justify-content: center;
-  min-width: 175px;
-  max-width: 240px;
+  min-width: 220px;
+  max-width: 280px;
   padding: var(--space-10) var(--space-12);
   background: color-mix(in oklab, var(--accent-soft) 50%, var(--card));
   border: 1px dashed var(--accent);
   border-radius: var(--radius-lg);
+}
+
+.flow-box .hop-select,
+.add-hop-picker .hop-select {
+  width: 100%;
+  min-height: 38px;
+  padding: var(--space-8) var(--space-32) var(--space-8) var(--space-12);
+  font-size: var(--text-md);
+  background-position: right 10px center;
+  background-size: 16px;
 }
 
 .hop-select {

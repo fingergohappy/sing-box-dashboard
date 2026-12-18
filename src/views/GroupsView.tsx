@@ -1392,6 +1392,16 @@ export function GroupsView(props: { server: Server }) {
     }
   };
 
+  const staticServersByTag = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const node of chainState?.options.staticNodes ?? []) {
+      if (node.tag && node.server) {
+        map[node.tag] = node.server;
+      }
+    }
+    return map;
+  }, [chainState]);
+
   const visibleGroups = useMemo(() => {
     const filtered = groups.data.groups.filter((g) => g.tag !== "AI");
     const rank = (tag: string) => (tag === "StaticIP" ? 0 : tag === "Proxy" ? 1 : 2);
@@ -1563,6 +1573,7 @@ export function GroupsView(props: { server: Server }) {
             isCore={isStaticPool || group.tag === "Proxy"}
             roleBadge={roleBadge}
             detours={detours}
+            staticServers={isStaticPool ? staticServersByTag : undefined}
             provider={provider}
             defaultSortByDelay={globalSortByDelay}
             sortSyncEpoch={globalSortEpoch}
@@ -1603,6 +1614,7 @@ function GroupCard(props: {
   isCore?: boolean;
   roleBadge?: { label: string; tone: "good" | "info" } | null;
   detours: Record<string, OutboundDetourInfo>;
+  staticServers?: Record<string, string>;
   provider?: SubscriptionProvider;
   defaultSortByDelay: boolean;
   sortSyncEpoch: number;
@@ -2054,6 +2066,7 @@ function GroupCard(props: {
                 key={item.tag}
                 item={item}
                 detourInfo={props.detours[item.tag]}
+                serverAddress={props.staticServers?.[item.tag]}
                 selected={item.tag === selected}
                 located={locatedNode === item.tag}
                 groupTesting={testingNodes.has(item.tag)}
@@ -2078,6 +2091,7 @@ function GroupCard(props: {
 function GroupItemCard(props: {
   item: GroupItem;
   detourInfo?: OutboundDetourInfo;
+  serverAddress?: string;
   selected: boolean;
   located?: boolean;
   groupTesting?: boolean;
@@ -2089,7 +2103,7 @@ function GroupItemCard(props: {
   const { t, language } = useI18n();
   const isZh = language.toLowerCase().startsWith("zh");
   const item = props.item;
-  const detourInfo = props.detourInfo;
+  const displayServer = props.serverAddress || props.detourInfo?.server || "";
   const [localTesting, setLocalTesting] = useState(false);
   const [localFresh, setLocalFresh] = useState(false);
   const testingBaseline = useRef<string | null>(null);
@@ -2144,9 +2158,7 @@ function GroupItemCard(props: {
   const isTesting = localTesting || Boolean(props.groupTesting);
   const isFresh = !isTesting && (localFresh || Boolean(props.groupFresh));
 
-  const tooltip = detourInfo
-    ? `${item.tag} (${isZh ? "链式经" : "via"} ${detourInfo.detour}${detourInfo.server ? ` · ${detourInfo.server}` : ""})`
-    : item.tag;
+  const tooltip = displayServer ? `${item.tag} (${displayServer})` : item.tag;
   const menu = useContextMenu(
     <>
       <div className={styles.itemMenuTag}>{item.tag}</div>
@@ -2173,12 +2185,7 @@ function GroupItemCard(props: {
         {...menu.triggerProps}
       >
         <span className={styles.itemTag}>{item.tag}</span>
-        {detourInfo && (
-          <span className={styles.itemChain}>
-            {isZh ? `↳ 经 ${detourInfo.detour}` : `↳ via ${detourInfo.detour}`}
-            {detourInfo.server ? ` · ${detourInfo.server}` : ""}
-          </span>
-        )}
+        {displayServer && <span className={styles.itemChain}>{displayServer}</span>}
         <span className={styles.itemMeta}>
           <span className={styles.itemType}>{proxyDisplayType(item.type)}</span>
           {isTesting ? (
