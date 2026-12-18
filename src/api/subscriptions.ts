@@ -9,10 +9,19 @@ export interface SubscriptionUserInfo {
 
 export interface SubscriptionProvider {
   name: string;
+  type?: string;
   nodes: number;
   updatedAt?: string;
   userinfo?: SubscriptionUserInfo | null;
   lastError?: string;
+}
+
+export interface AddSubscriptionPayload {
+  name: string;
+  url: string;
+  type: "urltest" | "selector";
+  filterJunk?: boolean;
+  filterIpv6Only?: boolean;
 }
 
 export interface OutboundDetourInfo {
@@ -132,6 +141,58 @@ export async function refreshSubscription(
   }
   const res = await fetch(endpoint, {
     method: "POST",
+    headers: authHeaders(server),
+  });
+  let data: SubscriptionRefreshResponse | null = null;
+  try {
+    data = (await res.json()) as SubscriptionRefreshResponse;
+  } catch {
+    // Fall back to HTTP status.
+  }
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function addSubscription(
+  server: Server,
+  payload: AddSubscriptionPayload,
+): Promise<SubscriptionRefreshResponse> {
+  const endpoint = buildRefreshEndpoint(server.url, "/subscriptions");
+  if (!endpoint) {
+    throw new Error("Invalid server URL");
+  }
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      ...authHeaders(server),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  let data: SubscriptionRefreshResponse | null = null;
+  try {
+    data = (await res.json()) as SubscriptionRefreshResponse;
+  } catch {
+    // Fall back to HTTP status.
+  }
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function deleteSubscription(
+  server: Server,
+  name: string,
+): Promise<SubscriptionRefreshResponse> {
+  const endpoint = buildRefreshEndpoint(server.url, `/subscriptions?name=${encodeURIComponent(name)}`);
+  if (!endpoint) {
+    throw new Error("Invalid server URL");
+  }
+  const res = await fetch(endpoint, {
+    method: "DELETE",
     headers: authHeaders(server),
   });
   let data: SubscriptionRefreshResponse | null = null;

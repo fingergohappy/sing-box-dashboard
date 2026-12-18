@@ -1,10 +1,20 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 
 import type { Server } from "../api/config";
 import { proxyDisplayType, urlTestDelayTone } from "../api/format";
 import { useStream } from "../api/stream";
 import {
+  addSubscription,
   countryCodeToFlag,
+  deleteSubscription,
   fetchDnsSettings,
   fetchEgressIp,
   fetchSubscriptionStatus,
@@ -13,11 +23,13 @@ import {
   formatTrafficSummary,
   refreshSubscription,
   updateDnsSettings,
+  type AddSubscriptionPayload,
   type DnsSettings,
   type DnsUpdatePayload,
   type EgressInfo,
   type OutboundDetourInfo,
   type SubscriptionProvider,
+  type SubscriptionRefreshResponse,
 } from "../api/subscriptions";
 import { useApi } from "../app/context";
 import { showError } from "../app/errorStore";
@@ -31,9 +43,12 @@ import {
   Badge,
   Button,
   Card,
+  Dialog,
+  Field,
   IconButton,
   MenuItem,
   Spinner,
+  Toggle,
   useContextMenu,
 } from "../components/ui";
 import type { Group, GroupItem } from "../gen/daemon/started_service_pb";
@@ -527,6 +542,7 @@ export function GroupsView(props: { server: Server }) {
   const [dnsSaving, setDnsSaving] = useState(false);
   const [dnsFlushing, setDnsFlushing] = useState(false);
   const [dnsFlushed, setDnsFlushed] = useState(false);
+  const [subDialogOpen, setSubDialogOpen] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -708,23 +724,53 @@ export function GroupsView(props: { server: Server }) {
     }
   };
 
+  const handleSubscriptionChanged = (res: SubscriptionRefreshResponse) => {
+    if (Array.isArray(res.providers)) {
+      setProviders(res.providers);
+    }
+    if (res.detours) {
+      setDetours(res.detours);
+    }
+    api.reconnectNow();
+    setEgressNonce((n) => n + 1);
+  };
+
   return (
     <div className="page">
       <PageHeader
         title={t("Groups")}
         actions={
           providers.length > 0 ? (
-            <Button
-              size="small"
-              disabled={refreshingTarget !== null}
-              onClick={() => void handleRefresh()}
-            >
-              {refreshingTarget === "__all__" ? <Spinner /> : <Icon name="sync" size={16} />}
-              {isZh ? "全部更新" : "Update All"}
-            </Button>
+            <div className={styles.headerActions}>
+              <Button
+                size="small"
+                disabled={refreshingTarget !== null}
+                onClick={() => setSubDialogOpen(true)}
+              >
+                <Icon name="add" size={16} />
+                {isZh ? "添加订阅" : "Add Sub"}
+              </Button>
+              <Button
+                size="small"
+                disabled={refreshingTarget !== null}
+                onClick={() => void handleRefresh()}
+              >
+                {refreshingTarget === "__all__" ? <Spinner /> : <Icon name="sync" size={16} />}
+                {isZh ? "全部更新" : "Update All"}
+              </Button>
+            </div>
           ) : undefined
         }
       />
+      {subDialogOpen && (
+        <ManageSubscriptionsDialog
+          server={props.server}
+          providers={providers}
+          isZh={isZh}
+          onClose={() => setSubDialogOpen(false)}
+          onChanged={handleSubscriptionChanged}
+        />
+      )}
       <StreamStates
         snapshot={groups}
         loaded={groups.data.loaded}
@@ -1093,5 +1139,211 @@ function GroupItemCard(props: {
       </button>
       {menu.element}
     </>
+  );
+}
+
+function ManageSubscriptionsDialog(props: {
+  server: Server;
+  providers: SubscriptionProvider[];
+  isZh: boolean;
+  onClose: () => void;
+  onChanged: (res: SubscriptionRefreshResponse) => void;
+}) {
+  const { isZh, providers } = props;
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+  const [subType, setSubType] = useState<"urltest" | "selector">("urltest");
+  const [filterJunk, setFilterJunk] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [deletingName, setDeletingName] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const busy = submitting || deletingName !== null;
+
+  const handleAdd = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    const trimmedName = name.trim();
+    const trimmedUrl = url.trim();
+    if (!trimmedName) {
+      setErrorMsg(isZh ? "请输入机场名称" : "Please enter a subscription name");
+      return;
+    }
+    if (!/^https?:\/\//i.test(trimmedUrl)) {
+      setErrorMsg(isZh ? "订阅链接需以 http:// 或 https:// 开头" : "URL must start with http:// or https://");
+      return;
+    }
+
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      const payload: AddSubscriptionPayload = {
+        name: trimmedName,
+        url: trimmedUrl,
+        type: subType,
+        filterJunk,
+        filterIpv6Only: filterJunk,
+      };
+      const res = await addSubscription(props.server, payload);
+      props.onChanged(res);
+      props.onClose();
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDelete = async (targetName: string) => {
+    if (busy) {
+      return;
+    }
+    if (confirmDelete !== targetName) {
+      setConfirmDelete(targetName);
+      return;
+    }
+    setErrorMsg(null);
+    setDeletingName(targetName);
+    try {
+      const res = await deleteSubscription(props.server, targetName);
+      setConfirmDelete(null);
+      props.onChanged(res);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDeletingName(null);
+    }
+  };
+
+  return (
+    <Dialog onClose={() => !busy && props.onClose()} className={styles.subDialog}>
+      <div className={styles.subDialogHead}>
+        <h3>{isZh ? "添加 / 管理订阅" : "Add / Manage Subscriptions"}</h3>
+        <IconButton
+          aria-label={isZh ? "关闭" : "Close"}
+          disabled={busy}
+          onClick={props.onClose}
+        >
+          <Icon name="close" size={18} />
+        </IconButton>
+      </div>
+      <p className={styles.subDialogHint}>
+        {isZh
+          ? "粘贴任意机场订阅链接（支持 Clash YAML / V2Ray / Base64 / sing-box），自动转换并同步到 Proxy 与 AI 组。"
+          : "Paste any Clash YAML, V2Ray/Base64 URI, or sing-box JSON subscription URL to auto-convert and sync into Proxy & AI."}
+      </p>
+
+      <form className={styles.subForm} onSubmit={(e) => void handleAdd(e)}>
+        <Field label={isZh ? "机场名称" : "Name"}>
+          <input
+            type="text"
+            className="input"
+            value={name}
+            disabled={busy}
+            placeholder={isZh ? "例如：MyAirport（字母/数字/中文/_/-）" : "e.g. MyAirport"}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+        <Field label={isZh ? "订阅链接" : "Subscription URL"}>
+          <input
+            type="url"
+            className="input"
+            value={url}
+            disabled={busy}
+            placeholder="https://..."
+            onChange={(e) => setUrl(e.target.value)}
+          />
+        </Field>
+        <div className={styles.subModeRow}>
+          <span className={styles.subModeLabel}>{isZh ? "节点模式" : "Group Mode"}</span>
+          <div className={styles.subModePills}>
+            <button
+              type="button"
+              className={cx(styles.subModeBtn, subType === "urltest" && styles.subModeBtnActive)}
+              disabled={busy}
+              onClick={() => setSubType("urltest")}
+            >
+              {isZh ? "自动测速 (URLTest)" : "Auto (URLTest)"}
+            </button>
+            <button
+              type="button"
+              className={cx(styles.subModeBtn, subType === "selector" && styles.subModeBtnActive)}
+              disabled={busy}
+              onClick={() => setSubType("selector")}
+            >
+              {isZh ? "手动选节点 (Selector)" : "Manual (Selector)"}
+            </button>
+          </div>
+        </div>
+        <Toggle
+          label={isZh ? "自动过滤无效提示节点与纯 IPv6" : "Filter info/junk nodes & IPv6-only"}
+          value={filterJunk}
+          disabled={busy}
+          onChange={setFilterJunk}
+        />
+        {errorMsg && <div className={styles.subError}>{errorMsg}</div>}
+        <div className={styles.subFormActions}>
+          <Button type="button" disabled={busy} onClick={props.onClose}>
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button type="submit" variant="primary" disabled={busy}>
+            {submitting ? <Spinner /> : <Icon name="add" size={16} />}
+            {submitting
+              ? isZh
+                ? "拉取并转换中..."
+                : "Converting..."
+              : isZh
+                ? "添加并自动转换"
+                : "Add & Convert"}
+          </Button>
+        </div>
+      </form>
+
+      {providers.length > 0 && (
+        <div className={styles.subListSection}>
+          <div className={styles.subListTitle}>
+            {isZh ? `当前订阅 (${providers.length})` : `Current Subscriptions (${providers.length})`}
+          </div>
+          <div className={styles.subList}>
+            {providers.map((p) => {
+              const isDeleting = deletingName === p.name;
+              const isConfirming = confirmDelete === p.name;
+              return (
+                <div key={p.name} className={styles.subListItem}>
+                  <div className={styles.subListInfo}>
+                    <span className={styles.subListName}>{p.name}</span>
+                    <Badge tone="neutral">
+                      {p.type === "selector" ? "Selector" : "URLTest"}
+                    </Badge>
+                    <span className={styles.subListCount}>
+                      {isZh ? `${p.nodes} 节点` : `${p.nodes} nodes`}
+                    </span>
+                  </div>
+                  <Button
+                    size="small"
+                    variant={isConfirming ? "danger" : undefined}
+                    disabled={busy || providers.length <= 1}
+                    title={
+                      providers.length <= 1
+                        ? isZh
+                          ? "至少保留一个订阅"
+                          : "Keep at least one subscription"
+                        : undefined
+                    }
+                    onClick={() => void handleDelete(p.name)}
+                  >
+                    {isDeleting ? <Spinner /> : <Icon name="delete" size={14} />}
+                    {isConfirming ? (isZh ? "确认删除?" : "Confirm?") : isZh ? "删除" : "Delete"}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </Dialog>
   );
 }
