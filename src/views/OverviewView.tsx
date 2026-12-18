@@ -5,8 +5,6 @@ import { useStream } from "../api/stream";
 import { useApi } from "../app/context";
 import { useLocalDesktopHost } from "../app/desktop";
 import type { DesktopHost } from "../app/desktop";
-import { showError } from "../app/errorStore";
-import { usePendingValue } from "../app/hooks";
 import { useI18n } from "../app/i18n";
 import {
   DASHBOARD_CARDS,
@@ -23,7 +21,7 @@ import {
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/PageHeader";
 import { StreamBanner } from "../components/StreamBanner";
-import { AdaptiveSegmented, Button, Card, DataLine, Dialog, EmptyState, IconButton, Sparkline } from "../components/ui";
+import { Button, Card, DataLine, Dialog, EmptyState, IconButton, Sparkline } from "../components/ui";
 import { ServiceStatus_Type } from "../gen/daemon/started_service_pb";
 import { ProfileCard, SystemProxyCard } from "./ProfileViews";
 import styles from "./OverviewView.module.css";
@@ -103,20 +101,15 @@ function OverviewCards(props: { config: DashboardCardsConfig; host: DesktopHost 
   const api = useApi();
   const { t } = useI18n();
   const status = useStream(api.status);
-  const clashMode = useStream(api.clashMode);
-  const [currentMode, setPendingMode] = usePendingValue(clashMode.data.currentMode);
 
   const current = status.data.current;
   const trafficAvailable = current?.trafficAvailable ?? false;
-  const modeList = clashMode.data.modeList;
 
   const isCardVisible = (card: string) => {
     switch (card) {
       case "systemProxy":
       case "profile":
         return props.host !== null;
-      case "clashMode":
-        return modeList.length > 1;
       default:
         return true;
     }
@@ -167,25 +160,6 @@ function OverviewCards(props: { config: DashboardCardsConfig; host: DesktopHost 
           return null;
         }
         return <SystemProxyCard key={card} host={props.host} />;
-      case "clashMode":
-        if (modeList.length <= 1) {
-          return null;
-        }
-        return (
-          <Card key={card} icon="route" title={t("Mode")} wide>
-            <AdaptiveSegmented
-              options={modeList.map((mode) => ({ value: mode, label: mode }))}
-              value={currentMode}
-              onChange={(mode) => {
-                setPendingMode(mode);
-                api.setClashMode(mode).catch((error: unknown) => {
-                  setPendingMode(null);
-                  showError(error);
-                });
-              }}
-            />
-          </Card>
-        );
       case "profile":
         if (props.host === null) {
           return null;
