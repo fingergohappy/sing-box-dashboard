@@ -35,6 +35,13 @@
   z-index: var(--z-sticky-header);
 }
 
+.sub-meta {
+  composes: text-mono-caption from global;
+  margin-inline-start: var(--space-8);
+  font-weight: var(--weight-normal);
+  color: var(--text-faint);
+}
+
 .group-panel {
   display: grid;
   grid-template-rows: 1fr;

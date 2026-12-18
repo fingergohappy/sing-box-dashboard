@@ -47,7 +47,6 @@ import {
   DesktopToolbar,
 } from "./components/DesktopToolbar";
 import { Icon, type IconName } from "./components/Icon";
-import { RefreshSubButton } from "./components/RefreshSubButton";
 import { ToolbarSlotsProvider } from "./components/PageHeader";
 import { Brand, Button, Dialog, IconButton, Spinner, StateDot } from "./components/ui";
 import { SSH_DEFAULT_TERMINAL_TYPE, SSH_DEFAULT_USERNAME } from "./lib/tailscaleSSH";
@@ -868,7 +867,7 @@ function ShellContent(props: ShellProps & { onRetry: () => void }) {
   const mainContent = (
     <main className={styles.content}>
       {route.page === "overview" && <OverviewView />}
-      {route.page === "groups" && <GroupsView />}
+      {route.page === "groups" && <GroupsView server={props.server} />}
       {route.page === "connections" && <ConnectionsView />}
       {route.page === "logs" && <LogsView />}
       {route.page === "tools" && <ToolsView />}
@@ -982,10 +981,6 @@ function ShellContent(props: ShellProps & { onRetry: () => void }) {
             {hasGroups && navItem("groups", t("Groups"), "folder", route.page === "groups")}
             {started && navItem("connections", t("Connections"), "swap_vert", route.page === "connections")}
             {mainPages}
-            <RefreshSubButton
-              server={props.server}
-              onRefreshed={() => api.reconnectNow()}
-            />
             <ServerPicker
               serversState={props.serversState}
               onServersChange={props.onServersChange}

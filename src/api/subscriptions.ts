@@ -1,0 +1,169 @@
+import { serverConnectUrl, type Server } from "./config";
+
+export interface SubscriptionUserInfo {
+  upload?: number;
+  download?: number;
+  total?: number;
+  expire?: number;
+}
+
+export interface SubscriptionProvider {
+  name: string;
+  nodes: number;
+  updatedAt?: string;
+  userinfo?: SubscriptionUserInfo | null;
+  lastError?: string;
+}
+
+export interface SubscriptionStatusResponse {
+  ok: boolean;
+  running: boolean;
+  runningProvider?: string;
+  totalNodes: number;
+  providers: SubscriptionProvider[];
+  lastError?: string;
+  interval?: string;
+}
+
+export interface SubscriptionRefreshResponse {
+  ok: boolean;
+  provider?: string;
+  updatedAt?: string;
+  totalNodes: number;
+  providers?: SubscriptionProvider[];
+  durationMs?: number;
+  error?: string;
+}
+
+function buildRefreshEndpoint(serverUrl: string, pathAndQuery: string): string | null {
+  try {
+    const connectUrl = serverConnectUrl(serverUrl);
+    if (!connectUrl) {
+      return null;
+    }
+    const url = new URL(connectUrl);
+    url.port = "9095";
+    const [pathname, search = ""] = pathAndQuery.split("?");
+    url.pathname = pathname;
+    url.search = search ? `?${search}` : "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function authHeaders(server: Server): Record<string, string> {
+  return server.secret ? { Authorization: `Bearer ${server.secret}` } : {};
+}
+
+export async function fetchSubscriptionStatus(
+  server: Server,
+  signal?: AbortSignal,
+): Promise<SubscriptionStatusResponse | null> {
+  const endpoint = buildRefreshEndpoint(server.url, "/status");
+  if (!endpoint) {
+    return null;
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: "GET",
+      headers: authHeaders(server),
+      signal,
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data = (await res.json()) as SubscriptionStatusResponse;
+    if (!data || data.ok !== true || !Array.isArray(data.providers)) {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export async function refreshSubscription(
+  server: Server,
+  provider?: string,
+): Promise<SubscriptionRefreshResponse> {
+  const path = provider ? `/refresh?provider=${encodeURIComponent(provider)}` : "/refresh";
+  const endpoint = buildRefreshEndpoint(server.url, path);
+  if (!endpoint) {
+    throw new Error("Invalid server URL");
+  }
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: authHeaders(server),
+  });
+  let data: SubscriptionRefreshResponse | null = null;
+  try {
+    data = (await res.json()) as SubscriptionRefreshResponse;
+  } catch {
+    // Fall back to HTTP status.
+  }
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export function formatSubClock(iso?: string): string {
+  if (!iso) {
+    return "";
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  if (sameDay) {
+    return `${hh}:${mm}`;
+  }
+  const mo = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  return `${mo}-${dd} ${hh}:${mm}`;
+}
+
+function formatGiB(bytes: number): string {
+  const gib = bytes / (1024 * 1024 * 1024);
+  if (gib >= 100) {
+    return `${Math.round(gib)}G`;
+  }
+  if (gib >= 1) {
+    return `${gib.toFixed(1)}G`;
+  }
+  const mib = bytes / (1024 * 1024);
+  return `${Math.round(mib)}M`;
+}
+
+export function formatTrafficSummary(
+  info?: SubscriptionUserInfo | null,
+  isZh = false,
+): string | null {
+  if (!info) {
+    return null;
+  }
+  const parts: string[] = [];
+  const used = (info.upload ?? 0) + (info.download ?? 0);
+  if (typeof info.total === "number" && info.total > 0) {
+    parts.push(`${formatGiB(used)}/${formatGiB(info.total)}`);
+  }
+  if (typeof info.expire === "number" && info.expire > 0) {
+    const d = new Date(info.expire * 1000);
+    if (!Number.isNaN(d.getTime())) {
+      const yyyy = d.getFullYear();
+      const mo = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      parts.push(isZh ? `到期 ${yyyy}-${mo}-${dd}` : `exp ${yyyy}-${mo}-${dd}`);
+    }
+  }
+  return parts.length ? parts.join(" · ") : null;
+}
