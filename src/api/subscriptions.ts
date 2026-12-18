@@ -31,6 +31,25 @@ export interface EgressInfo {
   error?: string;
 }
 
+export interface DnsSettings {
+  ok: boolean;
+  fakeipEnabled: boolean;
+  fakeipRange: string;
+  fakeipTtl: number;
+  directDns: string;
+  remoteDns: string;
+  strategy: string;
+  independentCache: boolean;
+  error?: string;
+}
+
+export interface DnsUpdatePayload {
+  fakeipEnabled?: boolean;
+  directDns?: string;
+  remoteDns?: string;
+  strategy?: string;
+}
+
 export interface SubscriptionStatusResponse {
   ok: boolean;
   running: boolean;
@@ -148,6 +167,74 @@ export async function fetchEgressIp(
     return data;
   } catch {
     return null;
+  }
+}
+
+export async function fetchDnsSettings(
+  server: Server,
+  signal?: AbortSignal,
+): Promise<DnsSettings | null> {
+  const endpoint = buildRefreshEndpoint(server.url, "/dns");
+  if (!endpoint) {
+    return null;
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: "GET",
+      headers: authHeaders(server),
+      signal,
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data = (await res.json()) as DnsSettings;
+    return data?.ok === true ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateDnsSettings(
+  server: Server,
+  payload: DnsUpdatePayload,
+): Promise<DnsSettings> {
+  const endpoint = buildRefreshEndpoint(server.url, "/dns");
+  if (!endpoint) {
+    throw new Error("Invalid server URL");
+  }
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      ...authHeaders(server),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  let data: DnsSettings | null = null;
+  try {
+    data = (await res.json()) as DnsSettings;
+  } catch {
+    // Fall back to HTTP status.
+  }
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function flushDnsCache(server: Server): Promise<boolean> {
+  const endpoint = buildRefreshEndpoint(server.url, "/dns/flush");
+  if (!endpoint) {
+    return false;
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: authHeaders(server),
+    });
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 

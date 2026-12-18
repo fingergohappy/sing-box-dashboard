@@ -169,6 +169,78 @@
   color: var(--text-faint);
 }
 
+.dns-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: center;
+  justify-content: space-between;
+  padding-top: var(--space-10);
+  margin-top: var(--space-12);
+  border-top: 1px solid var(--border);
+}
+
+.dns-strip-text {
+  composes: text-mono-caption from global;
+  display: inline-flex;
+  gap: var(--space-6);
+  align-items: center;
+  color: var(--text-secondary);
+}
+
+.dns-strip-actions {
+  display: inline-flex;
+  gap: var(--space-6);
+  align-items: center;
+}
+
+.dns-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+  margin-top: var(--space-12);
+}
+
+.dns-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.dns-help {
+  composes: text-mono-caption from global;
+  color: var(--text-faint);
+}
+
+.dns-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.preset-chip {
+  composes: text-mono-caption from global;
+  padding: var(--space-2) var(--space-8);
+  color: var(--text-secondary);
+  cursor: pointer;
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+}
+
+.preset-chip:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.dns-actions {
+  display: flex;
+  gap: var(--space-8);
+  justify-content: flex-end;
+  padding-top: var(--space-8);
+  border-top: 1px solid var(--border);
+}
+
 .item-chain {
   composes: text-mono-caption from global;
   overflow: hidden;
