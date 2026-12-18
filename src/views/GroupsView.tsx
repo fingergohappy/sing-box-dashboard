@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 
 import type { Server } from "../api/config";
 import { proxyDisplayType, urlTestDelayTone } from "../api/format";
@@ -381,6 +381,12 @@ function GroupCard(props: {
   const subClock = formatSubClock(provider?.updatedAt);
   const subTraffic = formatTrafficSummary(provider?.userinfo, isZh);
   const [testing, setTesting] = useState(false);
+  const testingBaseline = useRef<string | null>(null);
+  const testingStartedAt = useRef<number>(0);
+  const testSignature = useMemo(
+    () => group.items.map((item) => `${item.tag}:${item.urlTestTime}:${item.urlTestDelay}`).join("|"),
+    [group.items],
+  );
   const [expanded, setExpandOverride] = usePendingValue(group.isExpand);
   const [selected, setPendingSelection] = usePendingValue(group.selected);
   const itemsPanel = useRef<HTMLDivElement>(null);
@@ -388,6 +394,28 @@ function GroupCard(props: {
   if (expanded && !itemsMounted) {
     setItemsMounted(true);
   }
+
+  useEffect(() => {
+    if (!testing) {
+      return;
+    }
+    const elapsed = Date.now() - testingStartedAt.current;
+    if (testingBaseline.current !== null && testSignature !== testingBaseline.current) {
+      const remaining = Math.max(0, 450 - elapsed);
+      const timer = window.setTimeout(() => {
+        testingBaseline.current = null;
+        setTesting(false);
+      }, remaining);
+      return () => window.clearTimeout(timer);
+    }
+    const maxWaitMs = group.items.length > 30 ? 30000 : 15000;
+    const remainingMax = Math.max(0, maxWaitMs - elapsed);
+    const timeout = window.setTimeout(() => {
+      testingBaseline.current = null;
+      setTesting(false);
+    }, remainingMax);
+    return () => window.clearTimeout(timeout);
+  }, [testing, testSignature, group.items.length]);
 
   useLayoutEffect(() => {
     if (expanded || !itemsMounted || !itemsPanel.current) {
@@ -411,12 +439,19 @@ function GroupCard(props: {
     api.setGroupExpand(group.tag, next).catch(() => setExpandOverride(null));
   };
 
-  const runURLTest = () => {
+  const runURLTest = (event: ReactMouseEvent) => {
+    event.stopPropagation();
+    if (testing) {
+      return;
+    }
+    testingBaseline.current = testSignature;
+    testingStartedAt.current = Date.now();
     setTesting(true);
-    api
-      .urlTest(group.tag)
-      .catch(showError)
-      .finally(() => setTesting(false));
+    api.urlTest(group.tag).catch((error: unknown) => {
+      testingBaseline.current = null;
+      setTesting(false);
+      showError(error);
+    });
   };
 
   const selectItem = (item: GroupItem) => {
@@ -437,6 +472,7 @@ function GroupCard(props: {
           <span className={styles.groupTitle}>
             <span>{group.tag}</span>
             {props.roleBadge && <Badge tone={props.roleBadge.tone}>{props.roleBadge.label}</Badge>}
+            {testing && <Badge tone="info">{isZh ? "测速中..." : "Testing..."}</Badge>}
             <span className={styles.groupType}>{proxyDisplayType(group.type)}</span>
             {provider && (subClock || subTraffic) && (
               <span className={styles.subMeta}>
@@ -535,13 +571,53 @@ function GroupItemCard(props: {
   const isZh = language.toLowerCase().startsWith("zh");
   const item = props.item;
   const detourInfo = props.detourInfo;
+  const [testing, setTesting] = useState(false);
+  const testingBaseline = useRef<string | null>(null);
+  const testingStartedAt = useRef<number>(0);
+  const itemTestSig = `${item.urlTestTime}:${item.urlTestDelay}`;
+
+  useEffect(() => {
+    if (!testing) {
+      return;
+    }
+    const elapsed = Date.now() - testingStartedAt.current;
+    if (testingBaseline.current !== null && itemTestSig !== testingBaseline.current) {
+      const remaining = Math.max(0, 450 - elapsed);
+      const timer = window.setTimeout(() => {
+        testingBaseline.current = null;
+        setTesting(false);
+      }, remaining);
+      return () => window.clearTimeout(timer);
+    }
+    const remainingMax = Math.max(0, 10000 - elapsed);
+    const timeout = window.setTimeout(() => {
+      testingBaseline.current = null;
+      setTesting(false);
+    }, remainingMax);
+    return () => window.clearTimeout(timeout);
+  }, [testing, itemTestSig]);
+
+  const runItemURLTest = () => {
+    if (testing) {
+      return;
+    }
+    testingBaseline.current = itemTestSig;
+    testingStartedAt.current = Date.now();
+    setTesting(true);
+    api.urlTest(item.tag).catch((error: unknown) => {
+      testingBaseline.current = null;
+      setTesting(false);
+      showError(error);
+    });
+  };
+
   const tooltip = detourInfo
     ? `${item.tag} (${isZh ? "链式经" : "via"} ${detourInfo.detour}${detourInfo.server ? ` · ${detourInfo.server}` : ""})`
     : item.tag;
   const menu = useContextMenu(
     <>
       <div className={styles.itemMenuTag}>{item.tag}</div>
-      <MenuItem icon="speed" onSelect={() => api.urlTest(item.tag).catch(showError)}>
+      <MenuItem icon="speed" onSelect={runItemURLTest}>
         {t("URL test")}
       </MenuItem>
     </>,
@@ -565,10 +641,14 @@ function GroupItemCard(props: {
         )}
         <span className={styles.itemMeta}>
           <span>{proxyDisplayType(item.type)}</span>
-          {item.urlTestDelay > 0 && (
-            <span className={cx(styles.delayText, styles[urlTestDelayTone(item.urlTestDelay)])}>
-              {item.urlTestDelay}ms
-            </span>
+          {testing ? (
+            <Spinner />
+          ) : (
+            item.urlTestDelay > 0 && (
+              <span className={cx(styles.delayText, styles[urlTestDelayTone(item.urlTestDelay)])}>
+                {item.urlTestDelay}ms
+              </span>
+            )
           )}
         </span>
       </button>
