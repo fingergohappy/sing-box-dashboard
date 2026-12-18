@@ -23,6 +23,7 @@ import {
   flushDnsCache,
   formatSubClock,
   formatTrafficSummary,
+  getTrafficUsage,
   refreshSubscription,
   updateDnsSettings,
   updateInboundMode,
@@ -103,6 +104,26 @@ function formatModeLabel(mode: string, isZh: boolean): string {
   return mode;
 }
 
+function FlowConnector(props: { active?: boolean }) {
+  return (
+    <span
+      className={cx(styles.flowConnector, props.active && styles.flowConnectorActive)}
+      aria-hidden="true"
+    >
+      <span className={styles.flowLine} />
+      <svg className={styles.flowChevron} viewBox="0 0 10 10" width="10" height="10" fill="none">
+        <path
+          d="M2.5 1.75L6.75 5L2.5 8.25"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </span>
+  );
+}
+
 function EgressIpBox(props: {
   label: string;
   loading: boolean;
@@ -126,6 +147,7 @@ function EgressIpBox(props: {
             type="button"
             className={styles.ipRefreshBtn}
             title={isZh ? "重新检测出口 IP" : "Re-check exit IP"}
+            aria-label={isZh ? "重新检测出口 IP" : "Re-check exit IP"}
             disabled={loading}
             onClick={props.onRefresh}
           >
@@ -212,15 +234,90 @@ function EgressControlCard(props: {
   const directAirportLeaf = directAirportTag ? resolveLeaf(directAirportTag, groupsByTag).leaf : "";
 
   const canToggleChain = normalized !== "direct" && chainedOptions.length > 0 && airportOptions.length > 0;
+  const pulseTone =
+    props.leakResult?.status === "leak"
+      ? "danger"
+      : normalized === "direct"
+        ? "neutral"
+        : "good";
+
+  const leakTileTone =
+    normalized === "direct"
+      ? styles.bentoNeutral
+      : props.leakResult?.status === "safe"
+        ? styles.bentoSafe
+        : props.leakResult?.status === "leak"
+          ? styles.bentoDanger
+          : props.leakResult?.status === "warn"
+            ? styles.bentoWarn
+            : styles.bentoNeutral;
+
+  const uniqueResolvers = useMemo(() => {
+    if (!props.leakResult?.dnsServers?.length) {
+      return [];
+    }
+    const seen = new Set<string>();
+    const out: { key: string; flag: string; label: string; ip: string }[] = [];
+    for (const d of props.leakResult.dnsServers) {
+      const label = d.org || d.country || d.countryCode || d.ip;
+      const dedupeKey = `${d.countryCode || ""}:${label}`;
+      if (seen.has(dedupeKey)) {
+        continue;
+      }
+      seen.add(dedupeKey);
+      out.push({
+        key: d.ip,
+        flag: countryCodeToFlag(d.countryCode),
+        label,
+        ip: d.ip,
+      });
+    }
+    return out;
+  }, [props.leakResult]);
 
   return (
-    <div className={styles.modeCard}>
-      <Card
-        icon="route"
-        title={isZh ? "出口路径与链式代理" : "Egress & Chain Proxy"}
-      >
-        <div className={styles.controlBar}>
-          {props.modeList.length > 1 && (
+    <section className={styles.heroCard} aria-label={isZh ? "出口中枢与隐身控制台" : "Network Command Center"}>
+      <header className={styles.heroHeader}>
+        <div className={styles.heroTitleGroup}>
+          <span className={cx(styles.pulseDot, styles[pulseTone])} aria-hidden="true" />
+          <h2 className={styles.heroTitle}>
+            {isZh ? "出口中枢与隐身控制台" : "Network Command Center"}
+          </h2>
+          <div className={styles.heroPosture}>
+            {props.inboundSettings && (
+              <Badge tone={props.inboundSettings.mode === "tun" ? "info" : "neutral"}>
+                {props.inboundSettings.mode === "tun"
+                  ? "TUN"
+                  : props.inboundSettings.mode === "system"
+                    ? isZh
+                      ? "系统代理"
+                      : "System Proxy"
+                    : isZh
+                      ? "仅端口"
+                      : "Port Only"}
+              </Badge>
+            )}
+            {normalized !== "direct" && (
+              <Badge tone={isChainEnabled ? "accent" : "neutral"}>
+                {isChainEnabled ? (isZh ? "链式 A→B" : "Chain A→B") : isZh ? "单跳" : "Single-Hop"}
+              </Badge>
+            )}
+            {props.dnsSettings?.fakeipEnabled &&
+              props.inboundSettings?.mode === "tun" &&
+              normalized !== "direct" && (
+                <Badge tone="good">{isZh ? "隐身零泄露" : "Zero-Leak"}</Badge>
+              )}
+          </div>
+        </div>
+        {props.egressInfo?.latencyMs ? (
+          <span className={styles.heroLatency}>{props.egressInfo.latencyMs}ms</span>
+        ) : null}
+      </header>
+
+      <div className={styles.controlMatrix}>
+        {props.modeList.length > 1 && (
+          <div className={styles.controlGroup}>
+            <span className={styles.controlLabel}>{isZh ? "路由模式" : "Mode"}</span>
             <AdaptiveSegmented
               options={props.modeList.map((mode) => ({
                 value: mode,
@@ -229,8 +326,11 @@ function EgressControlCard(props: {
               value={props.currentMode}
               onChange={props.onModeChange}
             />
-          )}
-          {canToggleChain && (
+          </div>
+        )}
+        {canToggleChain && (
+          <div className={styles.controlGroup}>
+            <span className={styles.controlLabel}>{isZh ? "链路方式" : "Path"}</span>
             <AdaptiveSegmented
               options={[
                 { value: "chain", label: isZh ? "链式代理 (A→B)" : "Chain (A→B)" },
@@ -239,108 +339,75 @@ function EgressControlCard(props: {
               value={isChainEnabled ? "chain" : "single"}
               onChange={(val) => props.onToggleChain(val === "chain")}
             />
-          )}
-          {props.inboundSettings && (
-            <AdaptiveSegmented
-              options={[
-                { value: "tun", label: isZh ? "TUN 全局" : "TUN" },
-                { value: "system", label: isZh ? "系统代理" : "System Proxy" },
-                { value: "port", label: isZh ? "仅端口" : "Port Only" },
-              ]}
-              value={props.inboundSettings.mode}
-              onChange={(val) => {
-                if (props.inboundSaving) return;
-                const next = val as InboundMode;
-                if (next !== props.inboundSettings?.mode) {
-                  props.onSwitchInbound(next);
-                }
-              }}
-            />
-          )}
-          {props.inboundSaving && (
-            <span className={styles.dnsSaving}>
-              <Spinner />
-              <span>{isZh ? "切换模式中..." : "Switching..."}</span>
-            </span>
-          )}
-        </div>
-
-        <div className={styles.routeSummary}>
-          {normalized === "direct" ? (
-            <div className={styles.flowTrack}>
-              <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
-                <div className={styles.flowBoxKind}>{isZh ? "起点" : "Source"}</div>
-                <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
-              </div>
-              <span className={styles.flowArrow}>→</span>
-              <div className={cx(styles.flowBox, styles.flowBoxDirect)}>
-                <div className={styles.flowBoxKind}>{isZh ? "模式" : "Mode"}</div>
-                <div className={styles.flowBoxMain}>{isZh ? "直连 Direct" : "Direct"}</div>
-                <div className={styles.flowBoxSub}>{isZh ? "不经过任何代理" : "Bypass all proxies"}</div>
-              </div>
-              <span className={styles.flowArrow}>→</span>
-              <EgressIpBox
-                label={isZh ? "当前公网 IP" : "Public IP"}
-                loading={props.egressLoading}
-                info={props.egressInfo}
-                isZh={isZh}
-                onRefresh={props.onRefreshEgress}
+          </div>
+        )}
+        {props.inboundSettings && (
+          <div className={styles.controlGroup}>
+            <span className={styles.controlLabel}>{isZh ? "接管方式" : "Inbound"}</span>
+            <div className={styles.controlInline}>
+              <AdaptiveSegmented
+                options={[
+                  { value: "tun", label: isZh ? "TUN 全局" : "TUN" },
+                  { value: "system", label: isZh ? "系统代理" : "System Proxy" },
+                  { value: "port", label: isZh ? "仅端口" : "Port Only" },
+                ]}
+                value={props.inboundSettings.mode}
+                onChange={(val) => {
+                  if (props.inboundSaving) return;
+                  const next = val as InboundMode;
+                  if (next !== props.inboundSettings?.mode) {
+                    props.onSwitchInbound(next);
+                  }
+                }}
               />
+              {props.inboundSaving && (
+                <span className={styles.dnsSaving}>
+                  <Spinner />
+                  <span>{isZh ? "切换中..." : "Switching..."}</span>
+                </span>
+              )}
             </div>
-          ) : normalized === "global" ? (
-            <div className={styles.flowTrack}>
-              <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
-                <div className={styles.flowBoxKind}>{isZh ? "全局流量" : "Global"}</div>
-                <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
-              </div>
-              <span className={styles.flowArrow}>→</span>
-              {isChainEnabled ? (
-                <>
-                  <div className={cx(styles.flowBox, styles.flowBoxTransit)}>
-                    <div className={styles.flowBoxKind}>{isZh ? "A · 前置中转" : "A · Relay"}</div>
-                    <select
-                      className={styles.hopSelect}
-                      aria-label={isZh ? "选择前置中转机场" : "Select relay airport"}
-                      value={selectedAirport}
-                      onChange={(e) => props.onSelectAirport(e.target.value)}
-                    >
-                      {airportOptions.map((item) => (
-                        <option key={item.tag} value={item.tag}>
-                          {item.tag}
-                        </option>
-                      ))}
-                    </select>
-                    {airportLeaf && airportLeaf !== selectedAirport && (
-                      <div className={styles.flowBoxSub} title={airportLeaf}>
-                        {airportLeaf}
-                      </div>
-                    )}
-                  </div>
-                  <span className={styles.flowArrow}>→</span>
-                  <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
-                    <div className={styles.flowBoxKind}>{isZh ? "B · 落地节点" : "B · Landing"}</div>
-                    <select
-                      className={styles.hopSelect}
-                      aria-label={isZh ? "选择链式落地节点" : "Select landing node"}
-                      value={selectedLanding}
-                      onChange={(e) => props.onSelectLanding(e.target.value)}
-                    >
-                      {chainedOptions.map((item) => (
-                        <option key={item.tag} value={item.tag}>
-                          {item.tag}
-                        </option>
-                      ))}
-                    </select>
-                    {landingServer && <div className={styles.flowBoxSub}>{landingServer}</div>}
-                  </div>
-                </>
-              ) : (
-                <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
-                  <div className={styles.flowBoxKind}>{isZh ? "机场出口 (单跳)" : "Airport Exit"}</div>
+          </div>
+        )}
+      </div>
+
+      <div className={styles.pipelineSection}>
+        {normalized === "direct" ? (
+          <div className={styles.flowTrack}>
+            <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
+              <div className={styles.flowBoxKind}>{isZh ? "LOCAL · 起点" : "LOCAL"}</div>
+              <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
+            </div>
+            <FlowConnector active={false} />
+            <div className={cx(styles.flowBox, styles.flowBoxDirect)}>
+              <div className={styles.flowBoxKind}>{isZh ? "DIRECT · 直连" : "DIRECT"}</div>
+              <div className={styles.flowBoxMain}>{isZh ? "直连 Direct" : "Direct"}</div>
+              <div className={styles.flowBoxSub}>{isZh ? "不经过任何代理" : "Bypass all proxies"}</div>
+            </div>
+            <FlowConnector active={false} />
+            <EgressIpBox
+              label={isZh ? "EXIT · 当前公网 IP" : "EXIT · PUBLIC IP"}
+              loading={props.egressLoading}
+              info={props.egressInfo}
+              isZh={isZh}
+              onRefresh={props.onRefreshEgress}
+            />
+          </div>
+        ) : normalized === "global" ? (
+          <div className={styles.flowTrack}>
+            <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
+              <div className={styles.flowBoxKind}>{isZh ? "LOCAL · 全局" : "GLOBAL"}</div>
+              <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
+            </div>
+            <FlowConnector active />
+            {isChainEnabled ? (
+              <>
+                <div className={cx(styles.flowBox, styles.flowBoxTransit)}>
+                  <div className={styles.flowBoxKind}>{isZh ? "HOP A · 前置中转" : "HOP A · RELAY"}</div>
                   <select
                     className={styles.hopSelect}
-                    aria-label={isZh ? "选择出口机场" : "Select exit airport"}
-                    value={directAirportTag}
+                    aria-label={isZh ? "选择前置中转机场" : "Select relay airport"}
+                    value={selectedAirport}
                     onChange={(e) => props.onSelectAirport(e.target.value)}
                   >
                     {airportOptions.map((item) => (
@@ -349,296 +416,179 @@ function EgressControlCard(props: {
                       </option>
                     ))}
                   </select>
-                  {directAirportLeaf && directAirportLeaf !== directAirportTag && (
-                    <div className={styles.flowBoxSub} title={directAirportLeaf}>
-                      {directAirportLeaf}
+                  {airportLeaf && airportLeaf !== selectedAirport && (
+                    <div className={styles.flowBoxSub} title={airportLeaf}>
+                      {airportLeaf}
                     </div>
                   )}
                 </div>
-              )}
-              <span className={styles.flowArrow}>→</span>
-              <EgressIpBox
-                label={isZh ? "实测出口 IP" : "Live Exit IP"}
-                loading={props.egressLoading}
-                info={props.egressInfo}
-                fallbackIp={landingServer}
-                isZh={isZh}
-                onRefresh={props.onRefreshEgress}
-              />
-            </div>
-          ) : (
-            <div className={styles.ruleTracks}>
-              {proxyGroup && (
-                <div className={styles.flowTrack}>
-                  <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
-                    <div className={styles.flowBoxKind}>{isZh ? "海外默认" : "Overseas"}</div>
-                    <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
-                  </div>
-                  <span className={styles.flowArrow}>→</span>
-                  <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
-                    <div className={styles.flowBoxKind}>{isZh ? "A · 机场出口" : "A · Airport"}</div>
-                    <select
-                      className={styles.hopSelect}
-                      aria-label={isZh ? "选择海外机场" : "Select overseas airport"}
-                      value={selectedAirport}
-                      onChange={(e) => props.onSelectAirport(e.target.value)}
-                    >
-                      {airportOptions.map((item) => (
-                        <option key={item.tag} value={item.tag}>
-                          {item.tag}
-                        </option>
-                      ))}
-                    </select>
-                    {airportLeaf && airportLeaf !== selectedAirport && (
-                      <div className={styles.flowBoxSub} title={airportLeaf}>
-                        {airportLeaf}
-                      </div>
-                    )}
-                  </div>
-                  <span className={styles.flowArrow}>→</span>
-                  <EgressIpBox
-                    label={isZh ? "海外实测 IP" : "Live Exit IP"}
-                    loading={props.egressLoading}
-                    info={props.egressInfo}
-                    isZh={isZh}
-                    onRefresh={props.onRefreshEgress}
-                  />
-                </div>
-              )}
-              {aiGroup && (
-                <div className={styles.flowTrack}>
-                  <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
-                    <div className={styles.flowBoxKind}>{isZh ? "AI 域名" : "AI Domains"}</div>
-                    <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
-                  </div>
-                  <span className={styles.flowArrow}>→</span>
-                  {isChainEnabled ? (
-                    <>
-                      <div className={cx(styles.flowBox, styles.flowBoxTransit)}>
-                        <div className={styles.flowBoxKind}>{isZh ? "A · 前置中转" : "A · Relay"}</div>
-                        <div className={styles.flowBoxMain}>{selectedAirport}</div>
-                        {airportLeaf && airportLeaf !== selectedAirport && (
-                          <div className={styles.flowBoxSub} title={airportLeaf}>
-                            {airportLeaf}
-                          </div>
-                        )}
-                      </div>
-                      <span className={styles.flowArrow}>→</span>
-                      <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
-                        <div className={styles.flowBoxKind}>{isZh ? "B · AI 落地" : "B · AI Exit"}</div>
-                        <select
-                          className={styles.hopSelect}
-                          aria-label={isZh ? "选择 AI 落地节点" : "Select AI landing node"}
-                          value={selectedLanding}
-                          onChange={(e) => props.onSelectLanding(e.target.value)}
-                        >
-                          {chainedOptions.map((item) => (
-                            <option key={item.tag} value={item.tag}>
-                              {item.tag}
-                            </option>
-                          ))}
-                        </select>
-                        {landingServer && <div className={styles.flowBoxSub}>{landingServer}</div>}
-                      </div>
-                      <span className={styles.flowArrow}>→</span>
-                      <div className={cx(styles.flowBox, styles.flowBoxExit)}>
-                        <div className={styles.flowBoxKind}>{isZh ? "AI 出口 IP" : "AI Exit IP"}</div>
-                        <div className={styles.flowBoxMain}>
-                          <span className={styles.ipValue}>{landingServer || selectedLanding}</span>
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
-                        <div className={styles.flowBoxKind}>{isZh ? "机场直出" : "Airport"}</div>
-                        <div className={styles.flowBoxMain}>{directAirportTag}</div>
-                        {directAirportLeaf && directAirportLeaf !== directAirportTag && (
-                          <div className={styles.flowBoxSub} title={directAirportLeaf}>
-                            {directAirportLeaf}
-                          </div>
-                        )}
-                      </div>
-                      <span className={styles.flowArrow}>→</span>
-                      <div className={cx(styles.flowBox, styles.flowBoxDirect)}>
-                        <div className={styles.flowBoxKind}>{isZh ? "出口" : "Exit"}</div>
-                        <div className={styles.flowBoxMain}>{isZh ? "同海外出口 IP" : "Same as Overseas"}</div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-              <div className={styles.cnHint}>
-                {isZh ? "国内流量：本机 → 直连 (Direct)" : "CN Traffic: Local → Direct"}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {props.dnsSettings && (
-          <div className={styles.dnsStrip}>
-            {props.inboundSettings && props.inboundSettings.mode !== "tun" ? (
-              <>
-                <div className={styles.dnsControls}>
-                  <span className={styles.dnsLabel}>
-                    <Icon name="dns" size={14} />
-                    <span>DNS</span>
-                  </span>
-                  <Badge tone={props.inboundSettings.mode === "system" ? "info" : "neutral"}>
-                    {props.inboundSettings.mode === "system"
-                      ? isZh
-                        ? `系统代理 · :${props.inboundSettings.mixedPort || 7890}`
-                        : `System Proxy · :${props.inboundSettings.mixedPort || 7890}`
-                      : isZh
-                        ? `仅端口 · :${props.inboundSettings.mixedPort || 7890} / :${props.inboundSettings.socksPort || 7891}`
-                        : `Port Only · :${props.inboundSettings.mixedPort || 7890} / :${props.inboundSettings.socksPort || 7891}`}
-                  </Badge>
-                  <Button size="small" disabled={props.dnsFlushing} onClick={props.onFlushDns}>
-                    {props.dnsFlushing ? <Spinner /> : <Icon name={props.dnsFlushed ? "check" : "sync"} size={14} />}
-                    {props.dnsFlushed ? (isZh ? "已清缓存" : "Flushed") : isZh ? "清缓存" : "Flush DNS"}
-                  </Button>
-                </div>
-                <div className={styles.dnsCaption}>
-                  {props.inboundSettings.mode === "system"
-                    ? isZh
-                      ? `系统代理模式：浏览器等代理流量经 127.0.0.1:${props.inboundSettings.mixedPort || 7890} 由远端落地解析（零泄露），系统 DNS 已恢复默认网卡（无需 FakeIP）`
-                      : `System proxy: proxied apps resolve remotely via 127.0.0.1:${props.inboundSettings.mixedPort || 7890}; system DNS restored to default interface`
-                    : isZh
-                      ? `仅本地端口：未开启 TUN 也未修改系统代理/DNS，仅向手动指向 127.0.0.1:${props.inboundSettings.mixedPort || 7890} (Mixed) / :${props.inboundSettings.socksPort || 7891} (SOCKS5) 的应用提供代理`
-                      : `Port-only: TUN & system proxy off; point apps manually to 127.0.0.1:${props.inboundSettings.mixedPort || 7890} (Mixed) or :${props.inboundSettings.socksPort || 7891} (SOCKS5)`}
+                <FlowConnector active />
+                <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
+                  <div className={styles.flowBoxKind}>{isZh ? "HOP B · 落地节点" : "HOP B · LANDING"}</div>
+                  <select
+                    className={styles.hopSelect}
+                    aria-label={isZh ? "选择链式落地节点" : "Select landing node"}
+                    value={selectedLanding}
+                    onChange={(e) => props.onSelectLanding(e.target.value)}
+                  >
+                    {chainedOptions.map((item) => (
+                      <option key={item.tag} value={item.tag}>
+                        {item.tag}
+                      </option>
+                    ))}
+                  </select>
+                  {landingServer && <div className={styles.flowBoxSub}>{landingServer}</div>}
                 </div>
               </>
             ) : (
-              <>
-                <div className={styles.dnsControls}>
-                  <span className={styles.dnsLabel}>
-                    <Icon name="dns" size={14} />
-                    <span>DNS</span>
-                  </span>
-              {normalized !== "direct" && (
-                <AdaptiveSegmented
-                  options={[
-                    { value: "fakeip", label: isZh ? "FakeIP 隐身" : "FakeIP Stealth" },
-                    { value: "realip", label: isZh ? "真实 IP 兼容" : "Real-IP Compat" },
-                  ]}
-                  value={props.dnsSettings.fakeipEnabled ? "fakeip" : "realip"}
-                  onChange={(val) => {
-                    if (props.dnsSaving) return;
-                    const nextFakeip = val === "fakeip";
-                    if (nextFakeip !== props.dnsSettings?.fakeipEnabled) {
-                      props.onApplyDns({ fakeipEnabled: nextFakeip });
-                    }
-                  }}
+              <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
+                <div className={styles.flowBoxKind}>{isZh ? "AIRPORT · 单跳出口" : "AIRPORT EXIT"}</div>
+                <select
+                  className={styles.hopSelect}
+                  aria-label={isZh ? "选择出口机场" : "Select exit airport"}
+                  value={directAirportTag}
+                  onChange={(e) => props.onSelectAirport(e.target.value)}
+                >
+                  {airportOptions.map((item) => (
+                    <option key={item.tag} value={item.tag}>
+                      {item.tag}
+                    </option>
+                  ))}
+                </select>
+                {directAirportLeaf && directAirportLeaf !== directAirportTag && (
+                  <div className={styles.flowBoxSub} title={directAirportLeaf}>
+                    {directAirportLeaf}
+                  </div>
+                )}
+              </div>
+            )}
+            <FlowConnector active />
+            <EgressIpBox
+              label={isZh ? "EXIT · 实测出口 IP" : "EXIT · LIVE IP"}
+              loading={props.egressLoading}
+              info={props.egressInfo}
+              fallbackIp={landingServer}
+              isZh={isZh}
+              onRefresh={props.onRefreshEgress}
+            />
+          </div>
+        ) : (
+          <div className={styles.ruleTracks}>
+            {proxyGroup && (
+              <div className={styles.flowTrack}>
+                <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
+                  <div className={styles.flowBoxKind}>{isZh ? "RULE · 海外默认" : "OVERSEAS"}</div>
+                  <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
+                </div>
+                <FlowConnector active />
+                <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
+                  <div className={styles.flowBoxKind}>{isZh ? "HOP A · 机场出口" : "AIRPORT"}</div>
+                  <select
+                    className={styles.hopSelect}
+                    aria-label={isZh ? "选择海外机场" : "Select overseas airport"}
+                    value={selectedAirport}
+                    onChange={(e) => props.onSelectAirport(e.target.value)}
+                  >
+                    {airportOptions.map((item) => (
+                      <option key={item.tag} value={item.tag}>
+                        {item.tag}
+                      </option>
+                    ))}
+                  </select>
+                  {airportLeaf && airportLeaf !== selectedAirport && (
+                    <div className={styles.flowBoxSub} title={airportLeaf}>
+                      {airportLeaf}
+                    </div>
+                  )}
+                </div>
+                <FlowConnector active />
+                <EgressIpBox
+                  label={isZh ? "EXIT · 海外实测 IP" : "EXIT · LIVE IP"}
+                  loading={props.egressLoading}
+                  info={props.egressInfo}
+                  isZh={isZh}
+                  onRefresh={props.onRefreshEgress}
                 />
-              )}
-              {normalized === "direct" ? (
-                <select
-                  className={styles.hopSelect}
-                  aria-label={isZh ? "选择直连 DNS" : "Select direct DNS"}
-                  disabled={props.dnsSaving}
-                  value={props.dnsSettings.directDns}
-                  onChange={(e) => props.onApplyDns({ directDns: e.target.value })}
-                >
-                  {DIRECT_DNS_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {isZh ? `直连：${opt.zh}` : `Direct: ${opt.en}`}
-                    </option>
-                  ))}
-                  {!DIRECT_DNS_OPTIONS.some((o) => o.value === props.dnsSettings?.directDns) && (
-                    <option value={props.dnsSettings.directDns}>
-                      {isZh ? `直连：${props.dnsSettings.directDns}` : `Direct: ${props.dnsSettings.directDns}`}
-                    </option>
-                  )}
-                </select>
-              ) : normalized === "global" ? (
-                props.dnsSettings.fakeipEnabled ? (
-                  <Badge tone="good">
-                    {props.dnsSettings.leakShield
-                      ? isZh
-                        ? "零泄露 · 远端落地解析"
-                        : "Zero-Leak · Remote Exit DNS"
-                      : isZh
-                        ? "FakeIP 秒连"
-                        : "FakeIP Fast"}
-                  </Badge>
+              </div>
+            )}
+            {aiGroup && (
+              <div className={styles.flowTrack}>
+                <div className={cx(styles.flowBox, styles.flowBoxLocal)}>
+                  <div className={styles.flowBoxKind}>{isZh ? "RULE · AI 专线" : "AI DOMAINS"}</div>
+                  <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
+                </div>
+                <FlowConnector active />
+                {isChainEnabled ? (
+                  <>
+                    <div className={cx(styles.flowBox, styles.flowBoxTransit)}>
+                      <div className={styles.flowBoxKind}>{isZh ? "HOP A · 前置中转" : "HOP A · RELAY"}</div>
+                      <div className={styles.flowBoxMain}>{selectedAirport}</div>
+                      {airportLeaf && airportLeaf !== selectedAirport && (
+                        <div className={styles.flowBoxSub} title={airportLeaf}>
+                          {airportLeaf}
+                        </div>
+                      )}
+                    </div>
+                    <FlowConnector active />
+                    <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
+                      <div className={styles.flowBoxKind}>{isZh ? "HOP B · AI 落地" : "HOP B · AI EXIT"}</div>
+                      <select
+                        className={styles.hopSelect}
+                        aria-label={isZh ? "选择 AI 落地节点" : "Select AI landing node"}
+                        value={selectedLanding}
+                        onChange={(e) => props.onSelectLanding(e.target.value)}
+                      >
+                        {chainedOptions.map((item) => (
+                          <option key={item.tag} value={item.tag}>
+                            {item.tag}
+                          </option>
+                        ))}
+                      </select>
+                      {landingServer && <div className={styles.flowBoxSub}>{landingServer}</div>}
+                    </div>
+                    <FlowConnector active />
+                    <div className={cx(styles.flowBox, styles.flowBoxExit)}>
+                      <div className={styles.flowBoxKind}>{isZh ? "EXIT · AI 出口 IP" : "AI EXIT IP"}</div>
+                      <div className={styles.flowBoxMain}>
+                        <span className={styles.ipValue}>{landingServer || selectedLanding}</span>
+                      </div>
+                    </div>
+                  </>
                 ) : (
-                  <select
-                    className={styles.hopSelect}
-                    aria-label={isZh ? "选择全局国外 DoH" : "Select global remote DoH"}
-                    disabled={props.dnsSaving}
-                    value={props.dnsSettings.remoteDns}
-                    onChange={(e) => props.onApplyDns({ remoteDns: e.target.value })}
-                  >
-                    {REMOTE_DNS_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {isZh ? opt.zh : opt.en}
-                      </option>
-                    ))}
-                    {!REMOTE_DNS_OPTIONS.some((o) => o.value === props.dnsSettings?.remoteDns) && (
-                      <option value={props.dnsSettings.remoteDns}>
-                        {`DoH (${props.dnsSettings.remoteDns})`}
-                      </option>
-                    )}
-                  </select>
-                )
-              ) : props.dnsSettings.fakeipEnabled ? (
-                <>
-                  <select
-                    className={styles.hopSelect}
-                    aria-label={isZh ? "选择国内直连 DNS" : "Select CN direct DNS"}
-                    disabled={props.dnsSaving}
-                    value={props.dnsSettings.directDns}
-                    onChange={(e) => props.onApplyDns({ directDns: e.target.value })}
-                  >
-                    {DIRECT_DNS_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {isZh ? `国内：${opt.zh}` : `CN: ${opt.en}`}
-                      </option>
-                    ))}
-                    {!DIRECT_DNS_OPTIONS.some((o) => o.value === props.dnsSettings?.directDns) && (
-                      <option value={props.dnsSettings.directDns}>
-                        {isZh ? `国内：${props.dnsSettings.directDns}` : `CN: ${props.dnsSettings.directDns}`}
-                      </option>
-                    )}
-                  </select>
-                  <Badge tone="good">
-                    {props.dnsSettings.leakShield
-                      ? isZh
-                        ? "海外/AI 隐身"
-                        : "Overseas/AI Stealth"
-                      : isZh
-                        ? "海外 FakeIP"
-                        : "Overseas FakeIP"}
-                  </Badge>
-                </>
-              ) : (
-                <select
-                  className={styles.hopSelect}
-                  aria-label={isZh ? "选择 DNS 预设线路" : "Select DNS preset"}
-                  disabled={props.dnsSaving}
-                  value={matchDnsPreset(props.dnsSettings)}
-                  onChange={(e) => {
-                    const preset = DNS_PRESETS.find((p) => p.id === e.target.value);
-                    if (preset) {
-                      props.onApplyDns({
-                        directDns: preset.directDns,
-                        remoteDns: preset.remoteDns,
-                      });
-                    }
-                  }}
-                >
-                  {DNS_PRESETS.map((preset) => (
-                    <option key={preset.id} value={preset.id}>
-                      {isZh ? preset.zh : preset.en}
-                    </option>
-                  ))}
-                  {matchDnsPreset(props.dnsSettings) === "custom" && (
-                    <option value="custom">
-                      {`${props.dnsSettings.directDns} + ${props.dnsSettings.remoteDns}`}
-                    </option>
-                  )}
-                </select>
-              )}
+                  <>
+                    <div className={cx(styles.flowBox, styles.flowBoxLanding)}>
+                      <div className={styles.flowBoxKind}>{isZh ? "AIRPORT · 直出" : "AIRPORT"}</div>
+                      <div className={styles.flowBoxMain}>{directAirportTag}</div>
+                      {directAirportLeaf && directAirportLeaf !== directAirportTag && (
+                        <div className={styles.flowBoxSub} title={directAirportLeaf}>
+                          {directAirportLeaf}
+                        </div>
+                      )}
+                    </div>
+                    <FlowConnector active />
+                    <div className={cx(styles.flowBox, styles.flowBoxDirect)}>
+                      <div className={styles.flowBoxKind}>{isZh ? "EXIT · 出口" : "EXIT"}</div>
+                      <div className={styles.flowBoxMain}>{isZh ? "同海外出口 IP" : "Same as Overseas"}</div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            <div className={styles.cnHint}>
+              {isZh ? "国内流量 (geosite-cn / geoip-cn)：本机 → 直连 Direct" : "CN Traffic (geosite-cn): Local → Direct"}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {props.dnsSettings && (
+        <div className={styles.telemetryGrid}>
+          <div className={styles.bentoTile}>
+            <div className={styles.bentoHead}>
+              <span className={styles.bentoTitle}>
+                <Icon name="dns" size={14} />
+                <span>{isZh ? "DNS 引擎" : "DNS Engine"}</span>
+              </span>
               {props.dnsSaving ? (
                 <span className={styles.dnsSaving}>
                   <Spinner />
@@ -651,102 +601,268 @@ function EgressControlCard(props: {
                 </Button>
               )}
             </div>
-            <div className={styles.dnsCaption}>
-              {normalized === "direct"
-                ? isZh
-                  ? `直连解析：${props.dnsSettings.directDns}（已自动绕过 FakeIP 与代理 DNS）`
-                  : `Direct DNS: ${props.dnsSettings.directDns} (FakeIP & proxy DNS bypassed)`
-                : normalized === "global"
-                  ? props.dnsSettings.fakeipEnabled
+
+            {props.inboundSettings && props.inboundSettings.mode !== "tun" ? (
+              <>
+                <div className={styles.dnsControls}>
+                  <Badge tone={props.inboundSettings.mode === "system" ? "info" : "neutral"}>
+                    {props.inboundSettings.mode === "system"
+                      ? isZh
+                        ? `系统代理 · :${props.inboundSettings.mixedPort || 7890}`
+                        : `System Proxy · :${props.inboundSettings.mixedPort || 7890}`
+                      : isZh
+                        ? `仅端口 · :${props.inboundSettings.mixedPort || 7890} / :${props.inboundSettings.socksPort || 7891}`
+                        : `Port Only · :${props.inboundSettings.mixedPort || 7890} / :${props.inboundSettings.socksPort || 7891}`}
+                  </Badge>
+                </div>
+                <div className={styles.dnsCaption}>
+                  {props.inboundSettings.mode === "system"
                     ? isZh
-                      ? `全局 DNS 已隐身：本机仅回 FakeIP (${props.dnsSettings.fakeipRange}) 并拦截 HTTPS/AAAA 泄露，域名由落地节点远端解析（${props.dnsSettings.directDns} 仅后台静默解析机场节点）`
-                      : `Global stealth: local FakeIP (${props.dnsSettings.fakeipRange}) + HTTPS/AAAA blocked, domains resolved on remote exit (${props.dnsSettings.directDns} only bootstraps airport hosts)`
+                      ? `系统代理模式：代理流量经 127.0.0.1:${props.inboundSettings.mixedPort || 7890} 由远端落地解析（零泄露），系统 DNS 已恢复默认网卡。`
+                      : `System proxy: proxied apps resolve remotely via 127.0.0.1:${props.inboundSettings.mixedPort || 7890}; system DNS restored to default.`
                     : isZh
-                      ? `全局真实 IP：DoH ${props.dnsSettings.remoteDns} 经 ${isChainEnabled ? selectedLanding : directAirportTag} 出口解析（与落地同区域）`
-                      : `Global Real-IP: DoH ${props.dnsSettings.remoteDns} via ${isChainEnabled ? selectedLanding : directAirportTag} exit`
-                  : props.dnsSettings.fakeipEnabled
+                      ? `仅本地端口：未开启 TUN 也未修改系统代理/DNS，仅向手动指向 :${props.inboundSettings.mixedPort || 7890} / :${props.inboundSettings.socksPort || 7891} 的应用提供代理。`
+                      : `Port-only: TUN & system proxy off; point apps manually to :${props.inboundSettings.mixedPort || 7890} / :${props.inboundSettings.socksPort || 7891}.`}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className={styles.dnsControls}>
+                  {normalized !== "direct" && (
+                    <AdaptiveSegmented
+                      options={[
+                        { value: "fakeip", label: isZh ? "FakeIP 隐身" : "FakeIP Stealth" },
+                        { value: "realip", label: isZh ? "真实 IP 兼容" : "Real-IP Compat" },
+                      ]}
+                      value={props.dnsSettings.fakeipEnabled ? "fakeip" : "realip"}
+                      onChange={(val) => {
+                        if (props.dnsSaving) return;
+                        const nextFakeip = val === "fakeip";
+                        if (nextFakeip !== props.dnsSettings?.fakeipEnabled) {
+                          props.onApplyDns({ fakeipEnabled: nextFakeip });
+                        }
+                      }}
+                    />
+                  )}
+                  {normalized === "direct" ? (
+                    <select
+                      className={styles.hopSelect}
+                      aria-label={isZh ? "选择直连 DNS" : "Select direct DNS"}
+                      disabled={props.dnsSaving}
+                      value={props.dnsSettings.directDns}
+                      onChange={(e) => props.onApplyDns({ directDns: e.target.value })}
+                    >
+                      {DIRECT_DNS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {isZh ? `直连：${opt.zh}` : `Direct: ${opt.en}`}
+                        </option>
+                      ))}
+                      {!DIRECT_DNS_OPTIONS.some((o) => o.value === props.dnsSettings?.directDns) && (
+                        <option value={props.dnsSettings.directDns}>
+                          {isZh ? `直连：${props.dnsSettings.directDns}` : `Direct: ${props.dnsSettings.directDns}`}
+                        </option>
+                      )}
+                    </select>
+                  ) : normalized === "global" ? (
+                    props.dnsSettings.fakeipEnabled ? (
+                      <Badge tone="good">
+                        {props.dnsSettings.leakShield
+                          ? isZh
+                            ? "零泄露 · 远端落地解析"
+                            : "Zero-Leak · Remote Exit"
+                          : isZh
+                            ? "FakeIP 秒连"
+                            : "FakeIP Fast"}
+                      </Badge>
+                    ) : (
+                      <select
+                        className={styles.hopSelect}
+                        aria-label={isZh ? "选择全局国外 DoH" : "Select global remote DoH"}
+                        disabled={props.dnsSaving}
+                        value={props.dnsSettings.remoteDns}
+                        onChange={(e) => props.onApplyDns({ remoteDns: e.target.value })}
+                      >
+                        {REMOTE_DNS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {isZh ? opt.zh : opt.en}
+                          </option>
+                        ))}
+                        {!REMOTE_DNS_OPTIONS.some((o) => o.value === props.dnsSettings?.remoteDns) && (
+                          <option value={props.dnsSettings.remoteDns}>
+                            {`DoH (${props.dnsSettings.remoteDns})`}
+                          </option>
+                        )}
+                      </select>
+                    )
+                  ) : props.dnsSettings.fakeipEnabled ? (
+                    <>
+                      <select
+                        className={styles.hopSelect}
+                        aria-label={isZh ? "选择国内直连 DNS" : "Select CN direct DNS"}
+                        disabled={props.dnsSaving}
+                        value={props.dnsSettings.directDns}
+                        onChange={(e) => props.onApplyDns({ directDns: e.target.value })}
+                      >
+                        {DIRECT_DNS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {isZh ? `国内：${opt.zh}` : `CN: ${opt.en}`}
+                          </option>
+                        ))}
+                        {!DIRECT_DNS_OPTIONS.some((o) => o.value === props.dnsSettings?.directDns) && (
+                          <option value={props.dnsSettings.directDns}>
+                            {isZh ? `国内：${props.dnsSettings.directDns}` : `CN: ${props.dnsSettings.directDns}`}
+                          </option>
+                        )}
+                      </select>
+                      <Badge tone="good">
+                        {props.dnsSettings.leakShield
+                          ? isZh
+                            ? "海外/AI 隐身"
+                            : "Overseas/AI Stealth"
+                          : isZh
+                            ? "海外 FakeIP"
+                            : "Overseas FakeIP"}
+                      </Badge>
+                    </>
+                  ) : (
+                    <select
+                      className={styles.hopSelect}
+                      aria-label={isZh ? "选择 DNS 预设线路" : "Select DNS preset"}
+                      disabled={props.dnsSaving}
+                      value={matchDnsPreset(props.dnsSettings)}
+                      onChange={(e) => {
+                        const preset = DNS_PRESETS.find((p) => p.id === e.target.value);
+                        if (preset) {
+                          props.onApplyDns({
+                            directDns: preset.directDns,
+                            remoteDns: preset.remoteDns,
+                          });
+                        }
+                      }}
+                    >
+                      {DNS_PRESETS.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {isZh ? preset.zh : preset.en}
+                        </option>
+                      ))}
+                      {matchDnsPreset(props.dnsSettings) === "custom" && (
+                        <option value="custom">
+                          {`${props.dnsSettings.directDns} + ${props.dnsSettings.remoteDns}`}
+                        </option>
+                      )}
+                    </select>
+                  )}
+                </div>
+                <div className={styles.dnsCaption}>
+                  {normalized === "direct"
                     ? isZh
-                      ? `国内直连 ${props.dnsSettings.directDns} · 海外/AI 已隐身（FakeIP + 拦截 HTTPS/AAAA，由出口节点远端解析）`
-                      : `CN Direct ${props.dnsSettings.directDns} · Overseas/AI Stealth (FakeIP + HTTPS/AAAA blocked, resolved on exit)`
-                    : isZh
-                      ? `国内直连 ${props.dnsSettings.directDns} · 海外 DoH ${props.dnsSettings.remoteDns}（AI 域名经落地解析）`
-                      : `CN Direct ${props.dnsSettings.directDns} · Overseas DoH ${props.dnsSettings.remoteDns} (AI via landing)`}
+                      ? `直连解析：${props.dnsSettings.directDns}（已自动绕过 FakeIP 与代理 DNS）`
+                      : `Direct DNS: ${props.dnsSettings.directDns} (FakeIP & proxy DNS bypassed)`
+                    : normalized === "global"
+                      ? props.dnsSettings.fakeipEnabled
+                        ? isZh
+                          ? `本机仅回 FakeIP (${props.dnsSettings.fakeipRange}) 并拦截 HTTPS/AAAA，域名全由落地节点远端解析（${props.dnsSettings.directDns} 仅静默引导机场）。`
+                          : `Local FakeIP (${props.dnsSettings.fakeipRange}) + HTTPS/AAAA blocked; domains resolved on remote exit.`
+                        : isZh
+                          ? `全局真实 IP：DoH ${props.dnsSettings.remoteDns} 经 ${isChainEnabled ? selectedLanding : directAirportTag} 出口解析。`
+                          : `Global Real-IP: DoH ${props.dnsSettings.remoteDns} via ${isChainEnabled ? selectedLanding : directAirportTag} exit.`
+                      : props.dnsSettings.fakeipEnabled
+                        ? isZh
+                          ? `国内直连 ${props.dnsSettings.directDns} · 海外/AI 已隐身（FakeIP + 拦截 HTTPS/AAAA）。`
+                          : `CN Direct ${props.dnsSettings.directDns} · Overseas/AI Stealth (FakeIP + HTTPS/AAAA blocked).`
+                        : isZh
+                          ? `国内直连 ${props.dnsSettings.directDns} · 海外 DoH ${props.dnsSettings.remoteDns}（AI 经落地解析）。`
+                          : `CN Direct ${props.dnsSettings.directDns} · Overseas DoH ${props.dnsSettings.remoteDns} (AI via landing).`}
                 </div>
               </>
             )}
-            {normalized !== "direct" && (
-              <div className={styles.leakRow}>
-                <div className={styles.leakStatus}>
-                  {props.leakLoading ? (
-                    <Badge tone="info">
-                      <Spinner />
-                      <span>{isZh ? "自动检测 DNS 泄露中..." : "Checking DNS leak..."}</span>
-                    </Badge>
-                  ) : props.leakResult ? (
-                    <Badge
-                      tone={
-                        props.leakResult.status === "safe"
-                          ? "good"
-                          : props.leakResult.status === "leak"
-                            ? "danger"
-                            : props.leakResult.status === "warn"
-                              ? "medium"
-                              : "neutral"
-                      }
-                    >
-                      {props.leakResult.status === "safe"
-                        ? isZh
-                          ? "✓ DNS 无泄露"
-                          : "✓ No DNS Leak"
-                        : props.leakResult.status === "leak"
-                          ? isZh
-                            ? "⚠ 发现 DNS 泄露"
-                            : "⚠ DNS Leak"
-                          : props.leakResult.status === "warn"
-                            ? isZh
-                              ? "⚠ 跨区解析"
-                              : "⚠ Region Notice"
-                            : isZh
-                              ? "直连出口"
-                              : "Direct Exit"}
-                    </Badge>
-                  ) : (
-                    <Badge tone="neutral">{isZh ? "未检测到泄露结果" : "Leak check unavailable"}</Badge>
-                  )}
-                  {!props.leakLoading && props.leakResult && (
-                    <span
-                      className={cx(
-                        styles.leakDetail,
-                        props.leakResult.status === "leak" && styles.leakDetailDanger,
-                      )}
-                    >
-                      {isZh ? props.leakResult.summaryZh : props.leakResult.summaryEn}
-                      {props.leakResult.dnsServers.length > 0 && (
-                        <>
-                          {" · "}
-                          {Array.from(
-                            new Set(
-                              props.leakResult.dnsServers.map((d) => {
-                                const flag = countryCodeToFlag(d.countryCode);
-                                return [flag, d.org || d.country || d.countryCode || d.ip].filter(Boolean).join(" ");
-                              }),
-                            ),
-                          ).join(", ")}
-                        </>
-                      )}
-                    </span>
-                  )}
-                </div>
+          </div>
+
+          <div className={cx(styles.bentoTile, leakTileTone)}>
+            <div className={styles.bentoHead}>
+              <span className={styles.bentoTitle}>
+                <Icon name="speed" size={14} />
+                <span>{isZh ? "DNS 泄露实时审计" : "Live DNS Leak Audit"}</span>
+              </span>
+              {normalized !== "direct" && (
                 <Button size="small" disabled={props.leakLoading} onClick={props.onCheckLeak}>
                   {props.leakLoading ? <Spinner /> : <Icon name="sync" size={14} />}
-                  {isZh ? "重测泄露" : "Re-check"}
+                  {isZh ? "重测" : "Re-check"}
                 </Button>
+              )}
+            </div>
+
+            {normalized === "direct" ? (
+              <div className={styles.dnsCaption}>
+                {isZh ? "直连模式下流量直接走本地运营商，已跳过海外 DNS 泄露探测。" : "Direct mode active; overseas DNS leak probe paused."}
+              </div>
+            ) : props.leakLoading ? (
+              <div className={styles.leakStatus}>
+                <Badge tone="info">
+                  <Spinner />
+                  <span>{isZh ? "正在探测本机 TYPE65 与远端解析..." : "Probing local TYPE65 & remote DNS..."}</span>
+                </Badge>
+              </div>
+            ) : props.leakResult ? (
+              <>
+                <div className={styles.leakStatus}>
+                  <Badge
+                    tone={
+                      props.leakResult.status === "safe"
+                        ? "good"
+                        : props.leakResult.status === "leak"
+                          ? "danger"
+                          : props.leakResult.status === "warn"
+                            ? "medium"
+                            : "neutral"
+                    }
+                  >
+                    {props.leakResult.status === "safe"
+                      ? isZh
+                        ? "✓ DNS 无泄露"
+                        : "✓ No DNS Leak"
+                      : props.leakResult.status === "leak"
+                        ? isZh
+                          ? "⚠ 发现 DNS 泄露"
+                          : "⚠ DNS Leak"
+                        : props.leakResult.status === "warn"
+                          ? isZh
+                            ? "⚠ 跨区解析"
+                            : "⚠ Region Notice"
+                          : isZh
+                            ? "直连出口"
+                            : "Direct Exit"}
+                  </Badge>
+                  <span
+                    className={cx(
+                      styles.leakDetail,
+                      props.leakResult.status === "leak" && styles.leakDetailDanger,
+                    )}
+                  >
+                    {isZh ? props.leakResult.summaryZh : props.leakResult.summaryEn}
+                  </span>
+                </div>
+                {uniqueResolvers.length > 0 && (
+                  <div className={styles.resolverChips}>
+                    {uniqueResolvers.map((r) => (
+                      <span key={r.key} className={styles.resolverChip} title={r.ip}>
+                        {r.flag && <span className={styles.flag}>{r.flag}</span>}
+                        <span>{r.label}</span>
+                        <span className={styles.resolverIp}>{r.ip}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className={styles.dnsCaption}>
+                {isZh ? "暂未获取到探测结果，可点击右上角「重测」。" : "No leak probe result yet; click Re-check."}
               </div>
             )}
           </div>
-        )}
-      </Card>
-    </div>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -1130,6 +1246,7 @@ export function GroupsView(props: { server: Server }) {
           <GroupCard
             key={group.tag}
             group={group}
+            isCore={group.tag === "Proxy" || group.tag === "AI"}
             roleBadge={roleBadge}
             detours={detours}
             provider={provider}
@@ -1145,6 +1262,7 @@ export function GroupsView(props: { server: Server }) {
 
 function GroupCard(props: {
   group: Group;
+  isCore?: boolean;
   roleBadge?: { label: string; tone: "good" | "info" } | null;
   detours: Record<string, OutboundDetourInfo>;
   provider?: SubscriptionProvider;
@@ -1159,6 +1277,7 @@ function GroupCard(props: {
   const provider = props.provider;
   const subClock = formatSubClock(provider?.updatedAt);
   const subTraffic = formatTrafficSummary(provider?.userinfo, isZh);
+  const quotaUsage = getTrafficUsage(provider?.userinfo);
   const [testing, setTesting] = useState(false);
   const testingBaseline = useRef<string | null>(null);
   const testingStartedAt = useRef<number>(0);
@@ -1245,19 +1364,29 @@ function GroupCard(props: {
   };
 
   return (
-    <div className={cx(styles.groupCard, itemsMounted && styles.expanded)}>
+    <div className={cx(styles.groupCard, props.isCore && styles.groupCardCore, itemsMounted && styles.expanded)}>
       <Card
         title={
           <span className={styles.groupTitle}>
-            <span>{group.tag}</span>
+            <span className={styles.groupName}>{group.tag}</span>
             {props.roleBadge && <Badge tone={props.roleBadge.tone}>{props.roleBadge.label}</Badge>}
             {testing && <Badge tone="info">{isZh ? "测速中..." : "Testing..."}</Badge>}
             <span className={styles.groupType}>{proxyDisplayType(group.type)}</span>
             {provider && (subClock || subTraffic) && (
-              <span className={styles.subMeta}>
-                {[subClock ? (isZh ? `更新 ${subClock}` : `upd ${subClock}`) : "", subTraffic ?? ""]
-                  .filter(Boolean)
-                  .join(" · ")}
+              <span className={styles.quotaWrap}>
+                <span className={styles.subMeta}>
+                  {[subClock ? (isZh ? `更新 ${subClock}` : `upd ${subClock}`) : "", subTraffic ?? ""]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+                {quotaUsage && (
+                  <span className={styles.quotaBar} aria-hidden="true">
+                    <span
+                      className={cx(styles.quotaFill, styles[quotaUsage.tone])}
+                      style={{ width: `${quotaUsage.percent}%` }}
+                    />
+                  </span>
+                )}
               </span>
             )}
           </span>
@@ -1266,7 +1395,8 @@ function GroupCard(props: {
           <>
             {selected && (
               <span className={styles.selectedNode} title={selected}>
-                {selected}
+                <span className={styles.selectedDot} aria-hidden="true" />
+                <span className={styles.selectedNodeText}>{selected}</span>
               </span>
             )}
             <Badge>{group.items.length}</Badge>
@@ -1414,17 +1544,17 @@ function GroupItemCard(props: {
         <span className={styles.itemTag}>{item.tag}</span>
         {detourInfo && (
           <span className={styles.itemChain}>
-            {isZh ? `链式 · 经 ${detourInfo.detour}` : `Chain via ${detourInfo.detour}`}
+            {isZh ? `↳ 经 ${detourInfo.detour}` : `↳ via ${detourInfo.detour}`}
             {detourInfo.server ? ` · ${detourInfo.server}` : ""}
           </span>
         )}
         <span className={styles.itemMeta}>
-          <span>{proxyDisplayType(item.type)}</span>
+          <span className={styles.itemType}>{proxyDisplayType(item.type)}</span>
           {testing ? (
             <Spinner />
           ) : (
             item.urlTestDelay > 0 && (
-              <span className={cx(styles.delayText, styles[urlTestDelayTone(item.urlTestDelay)])}>
+              <span className={cx(styles.delayChip, styles[urlTestDelayTone(item.urlTestDelay)])}>
                 {item.urlTestDelay}ms
               </span>
             )

@@ -483,3 +483,15 @@ export function formatTrafficSummary(
   }
   return parts.length ? parts.join(" · ") : null;
 }
+
+export function getTrafficUsage(
+  info?: SubscriptionUserInfo | null,
+): { percent: number; tone: "good" | "medium" | "bad" } | null {
+  if (!info || typeof info.total !== "number" || info.total <= 0) {
+    return null;
+  }
+  const used = (info.upload ?? 0) + (info.download ?? 0);
+  const percent = Math.min(100, Math.max(0, Math.round((used / info.total) * 100)));
+  const tone = percent >= 90 ? "bad" : percent >= 70 ? "medium" : "good";
+  return { percent, tone };
+}
