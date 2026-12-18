@@ -1278,13 +1278,14 @@ function GroupCard(props: {
   const subClock = formatSubClock(provider?.updatedAt);
   const subTraffic = formatTrafficSummary(provider?.userinfo, isZh);
   const quotaUsage = getTrafficUsage(provider?.userinfo);
-  const [testing, setTesting] = useState(false);
-  const testingBaseline = useRef<string | null>(null);
-  const testingStartedAt = useRef<number>(0);
-  const testSignature = useMemo(
-    () => group.items.map((item) => `${item.tag}:${item.urlTestTime}:${item.urlTestDelay}`).join("|"),
-    [group.items],
-  );
+  const [testingNodes, setTestingNodes] = useState<Set<string>>(() => new Set());
+  const [freshNodes, setFreshNodes] = useState<Set<string>>(() => new Set());
+  const [testProgress, setTestProgress] = useState<{ done: number; total: number } | null>(null);
+  const latestSigsRef = useRef<Map<string, string>>(new Map());
+  const waitersRef = useRef<Map<string, Set<() => void>>>(new Map());
+  const runTokenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const testing = testProgress !== null;
   const [expanded, setExpandOverride] = usePendingValue(group.isExpand);
   const [selected, setPendingSelection] = usePendingValue(group.selected);
   const itemsPanel = useRef<HTMLDivElement>(null);
@@ -1294,26 +1295,37 @@ function GroupCard(props: {
   }
 
   useEffect(() => {
-    if (!testing) {
-      return;
+    mountedRef.current = true;
+    const waiters = waitersRef.current;
+    return () => {
+      mountedRef.current = false;
+      runTokenRef.current += 1;
+      for (const set of waiters.values()) {
+        for (const fn of set) {
+          fn();
+        }
+      }
+      waiters.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = latestSigsRef.current;
+    for (const item of group.items) {
+      const nextSig = `${item.urlTestTime}:${item.urlTestDelay}`;
+      const prevSig = map.get(item.tag);
+      map.set(item.tag, nextSig);
+      if (prevSig !== undefined && prevSig !== nextSig) {
+        const set = waitersRef.current.get(item.tag);
+        if (set && set.size > 0) {
+          waitersRef.current.delete(item.tag);
+          for (const fn of set) {
+            fn();
+          }
+        }
+      }
     }
-    const elapsed = Date.now() - testingStartedAt.current;
-    if (testingBaseline.current !== null && testSignature !== testingBaseline.current) {
-      const remaining = Math.max(0, 450 - elapsed);
-      const timer = window.setTimeout(() => {
-        testingBaseline.current = null;
-        setTesting(false);
-      }, remaining);
-      return () => window.clearTimeout(timer);
-    }
-    const maxWaitMs = group.items.length > 30 ? 30000 : 15000;
-    const remainingMax = Math.max(0, maxWaitMs - elapsed);
-    const timeout = window.setTimeout(() => {
-      testingBaseline.current = null;
-      setTesting(false);
-    }, remainingMax);
-    return () => window.clearTimeout(timeout);
-  }, [testing, testSignature, group.items.length]);
+  }, [group.items]);
 
   useLayoutEffect(() => {
     if (expanded || !itemsMounted || !itemsPanel.current) {
@@ -1337,18 +1349,150 @@ function GroupCard(props: {
     api.setGroupExpand(group.tag, next).catch(() => setExpandOverride(null));
   };
 
+  const waitForNodeUpdate = (
+    tag: string,
+    baseline: string,
+    timeoutMs: number,
+    token: number,
+  ): Promise<void> =>
+    new Promise((resolve) => {
+      const started = Date.now();
+      let settled = false;
+      let minTimer: number | null = null;
+      let maxTimer: number | null = null;
+
+      const finish = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (minTimer !== null) window.clearTimeout(minTimer);
+        if (maxTimer !== null) window.clearTimeout(maxTimer);
+        const set = waitersRef.current.get(tag);
+        if (set) {
+          set.delete(onChanged);
+          if (set.size === 0) {
+            waitersRef.current.delete(tag);
+          }
+        }
+        resolve();
+      };
+
+      const onChanged = () => {
+        if (runTokenRef.current !== token) {
+          finish();
+          return;
+        }
+        const elapsed = Date.now() - started;
+        const remaining = Math.max(0, 220 - elapsed);
+        if (remaining === 0) {
+          finish();
+        } else if (minTimer === null) {
+          minTimer = window.setTimeout(finish, remaining);
+        }
+      };
+
+      if (latestSigsRef.current.get(tag) !== baseline) {
+        onChanged();
+        return;
+      }
+
+      let set = waitersRef.current.get(tag);
+      if (!set) {
+        set = new Set();
+        waitersRef.current.set(tag, set);
+      }
+      set.add(onChanged);
+      maxTimer = window.setTimeout(finish, timeoutMs);
+    });
+
   const runURLTest = (event: ReactMouseEvent) => {
     event.stopPropagation();
     if (testing) {
+      runTokenRef.current += 1;
+      for (const set of waitersRef.current.values()) {
+        for (const fn of set) {
+          fn();
+        }
+      }
+      waitersRef.current.clear();
+      setTestingNodes(new Set());
+      setTestProgress(null);
       return;
     }
-    testingBaseline.current = testSignature;
-    testingStartedAt.current = Date.now();
-    setTesting(true);
-    api.urlTest(group.tag).catch((error: unknown) => {
-      testingBaseline.current = null;
-      setTesting(false);
-      showError(error);
+
+    const targets = group.items.map((item) => item.tag);
+    if (targets.length === 0) {
+      return;
+    }
+
+    const token = ++runTokenRef.current;
+    const concurrency = targets.length <= 12 ? 1 : targets.length <= 35 ? 3 : 6;
+    let cursor = 0;
+
+    setTestingNodes(new Set());
+    setTestProgress({ done: 0, total: targets.length });
+
+    const worker = async () => {
+      while (runTokenRef.current === token) {
+        const idx = cursor++;
+        if (idx >= targets.length) {
+          return;
+        }
+        const tag = targets[idx];
+        const baseline = latestSigsRef.current.get(tag) ?? "";
+
+        if (mountedRef.current && runTokenRef.current === token) {
+          setTestingNodes((prev) => {
+            const next = new Set(prev);
+            next.add(tag);
+            return next;
+          });
+        }
+
+        api.urlTest(tag).catch(() => {
+          // Individual node timeout/error is handled via waitForNodeUpdate timeout.
+        });
+
+        await waitForNodeUpdate(tag, baseline, props.detours[tag] ? 7000 : 5500, token);
+
+        if (!mountedRef.current || runTokenRef.current !== token) {
+          return;
+        }
+
+        setTestingNodes((prev) => {
+          if (!prev.has(tag)) return prev;
+          const next = new Set(prev);
+          next.delete(tag);
+          return next;
+        });
+        setTestProgress((prev) => (prev ? { ...prev, done: Math.min(prev.total, prev.done + 1) } : null));
+        setFreshNodes((prev) => {
+          const next = new Set(prev);
+          next.add(tag);
+          return next;
+        });
+        window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          setFreshNodes((prev) => {
+            if (!prev.has(tag)) return prev;
+            const next = new Set(prev);
+            next.delete(tag);
+            return next;
+          });
+        }, 750);
+      }
+    };
+
+    void Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker())).then(() => {
+      if (!mountedRef.current || runTokenRef.current !== token) {
+        return;
+      }
+      if (group.type.toLowerCase() === "urltest") {
+        api.urlTest(group.tag).catch(() => {});
+      }
+      setTestingNodes(new Set());
+      setTestProgress(null);
     });
   };
 
@@ -1370,7 +1514,13 @@ function GroupCard(props: {
           <span className={styles.groupTitle}>
             <span className={styles.groupName}>{group.tag}</span>
             {props.roleBadge && <Badge tone={props.roleBadge.tone}>{props.roleBadge.label}</Badge>}
-            {testing && <Badge tone="info">{isZh ? "测速中..." : "Testing..."}</Badge>}
+            {testProgress && (
+              <Badge tone="info">
+                {isZh
+                  ? `测速中 ${testProgress.done}/${testProgress.total}`
+                  : `Testing ${testProgress.done}/${testProgress.total}`}
+              </Badge>
+            )}
             <span className={styles.groupType}>{proxyDisplayType(group.type)}</span>
             {provider && (subClock || subTraffic) && (
               <span className={styles.quotaWrap}>
@@ -1415,9 +1565,8 @@ function GroupCard(props: {
             )}
             <IconButton
               className={styles.groupTest}
-              title={t("URL test")}
+              title={testing ? (isZh ? "停止测速" : "Stop test") : t("URL test")}
               onClick={runURLTest}
-              disabled={testing}
             >
               {testing ? <Spinner /> : <Icon name="speed" />}
             </IconButton>
@@ -1432,6 +1581,14 @@ function GroupCard(props: {
           </>
         }
       >
+        {testProgress && (
+          <div className={styles.testProgressTrack} aria-hidden="true">
+            <span
+              className={styles.testProgressFill}
+              style={{ width: `${Math.round((testProgress.done / Math.max(1, testProgress.total)) * 100)}%` }}
+            />
+          </div>
+        )}
         <div className={styles.groupPanel} inert={expanded}>
           <button
             type="button"
@@ -1444,7 +1601,13 @@ function GroupCard(props: {
               return (
                 <span
                   key={item.tag}
-                  className={cx(styles.groupDot, styles[tone], item.tag === selected && styles.selected)}
+                  className={cx(
+                    styles.groupDot,
+                    styles[tone],
+                    item.tag === selected && styles.selected,
+                    testingNodes.has(item.tag) && styles.dotTesting,
+                    freshNodes.has(item.tag) && styles.dotFresh,
+                  )}
                   title={`${item.tag}${item.urlTestDelay > 0 ? ` (${item.urlTestDelay}ms)` : ""}`}
                 />
               );
@@ -1459,6 +1622,8 @@ function GroupCard(props: {
                 item={item}
                 detourInfo={props.detours[item.tag]}
                 selected={item.tag === selected}
+                groupTesting={testingNodes.has(item.tag)}
+                groupFresh={freshNodes.has(item.tag)}
                 onSelect={() => selectItem(item)}
               />
             ))}
@@ -1473,6 +1638,8 @@ function GroupItemCard(props: {
   item: GroupItem;
   detourInfo?: OutboundDetourInfo;
   selected: boolean;
+  groupTesting?: boolean;
+  groupFresh?: boolean;
   onSelect: () => void;
 }) {
   const api = useApi();
@@ -1480,45 +1647,59 @@ function GroupItemCard(props: {
   const isZh = language.toLowerCase().startsWith("zh");
   const item = props.item;
   const detourInfo = props.detourInfo;
-  const [testing, setTesting] = useState(false);
+  const [localTesting, setLocalTesting] = useState(false);
+  const [localFresh, setLocalFresh] = useState(false);
   const testingBaseline = useRef<string | null>(null);
   const testingStartedAt = useRef<number>(0);
   const itemTestSig = `${item.urlTestTime}:${item.urlTestDelay}`;
 
   useEffect(() => {
-    if (!testing) {
+    if (!localTesting) {
       return;
     }
     const elapsed = Date.now() - testingStartedAt.current;
     if (testingBaseline.current !== null && itemTestSig !== testingBaseline.current) {
-      const remaining = Math.max(0, 450 - elapsed);
+      const remaining = Math.max(0, 320 - elapsed);
       const timer = window.setTimeout(() => {
         testingBaseline.current = null;
-        setTesting(false);
+        setLocalTesting(false);
+        setLocalFresh(true);
       }, remaining);
       return () => window.clearTimeout(timer);
     }
     const remainingMax = Math.max(0, 10000 - elapsed);
     const timeout = window.setTimeout(() => {
       testingBaseline.current = null;
-      setTesting(false);
+      setLocalTesting(false);
     }, remainingMax);
     return () => window.clearTimeout(timeout);
-  }, [testing, itemTestSig]);
+  }, [localTesting, itemTestSig]);
+
+  useEffect(() => {
+    if (!localFresh) {
+      return;
+    }
+    const timer = window.setTimeout(() => setLocalFresh(false), 750);
+    return () => window.clearTimeout(timer);
+  }, [localFresh]);
 
   const runItemURLTest = () => {
-    if (testing) {
+    if (localTesting || props.groupTesting) {
       return;
     }
     testingBaseline.current = itemTestSig;
     testingStartedAt.current = Date.now();
-    setTesting(true);
+    setLocalFresh(false);
+    setLocalTesting(true);
     api.urlTest(item.tag).catch((error: unknown) => {
       testingBaseline.current = null;
-      setTesting(false);
+      setLocalTesting(false);
       showError(error);
     });
   };
+
+  const isTesting = localTesting || Boolean(props.groupTesting);
+  const isFresh = !isTesting && (localFresh || Boolean(props.groupFresh));
 
   const tooltip = detourInfo
     ? `${item.tag} (${isZh ? "链式经" : "via"} ${detourInfo.detour}${detourInfo.server ? ` · ${detourInfo.server}` : ""})`
@@ -1536,7 +1717,12 @@ function GroupItemCard(props: {
     <>
       <button
         type="button"
-        className={cx(styles.groupItem, props.selected && styles.selected)}
+        className={cx(
+          styles.groupItem,
+          props.selected && styles.selected,
+          isTesting && styles.groupItemTesting,
+          isFresh && styles.groupItemFresh,
+        )}
         title={tooltip}
         onClick={props.onSelect}
         {...menu.triggerProps}
@@ -1550,11 +1736,20 @@ function GroupItemCard(props: {
         )}
         <span className={styles.itemMeta}>
           <span className={styles.itemType}>{proxyDisplayType(item.type)}</span>
-          {testing ? (
-            <Spinner />
+          {isTesting ? (
+            <span className={styles.testingChip}>
+              <Spinner />
+              <span>{isZh ? "测速中" : "Testing"}</span>
+            </span>
           ) : (
             item.urlTestDelay > 0 && (
-              <span className={cx(styles.delayChip, styles[urlTestDelayTone(item.urlTestDelay)])}>
+              <span
+                className={cx(
+                  styles.delayChip,
+                  styles[urlTestDelayTone(item.urlTestDelay)],
+                  isFresh && styles.delayChipPop,
+                )}
+              >
                 {item.urlTestDelay}ms
               </span>
             )
