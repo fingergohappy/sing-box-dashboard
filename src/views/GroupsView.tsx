@@ -3,7 +3,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type FormEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
@@ -12,10 +11,9 @@ import type { Server } from "../api/config";
 import { proxyDisplayType, urlTestDelayTone } from "../api/format";
 import { useStream } from "../api/stream";
 import {
-  addStaticNode,
-  addSubscription,
   countryCodeToFlag,
-  deleteStaticNode,
+  deleteCustomGroup,
+  deleteNodeFromGroup,
   deleteSubscription,
   fetchChainState,
   fetchDnsLeak,
@@ -31,8 +29,6 @@ import {
   updateChainHops,
   updateDnsSettings,
   updateInboundMode,
-  type AddStaticNodePayload,
-  type AddSubscriptionPayload,
   type ChainResponse,
   type DnsLeakResult,
   type DnsSettings,
@@ -41,7 +37,6 @@ import {
   type InboundMode,
   type InboundSettings,
   type OutboundDetourInfo,
-  type StaticNodeInfo,
   type SubscriptionProvider,
   type SubscriptionRefreshResponse,
 } from "../api/subscriptions";
@@ -56,17 +51,14 @@ import {
   AdaptiveSegmented,
   Badge,
   Button,
-  Dialog,
-  Field,
-  IconButton,
   MenuItem,
   Spinner,
-  Toggle,
   useContextMenu,
 } from "../components/ui";
 import type { Group, GroupItem } from "../gen/daemon/started_service_pb";
 import { loadStoredString, saveStoredString } from "../lib/storage";
 import { AirportPickerBox, ChainPipeline } from "./ChainPipeline";
+import { AddNodesDialog, ConfirmDeleteDialog, CreateGroupDialog } from "./GroupManageDialogs";
 import styles from "./GroupsView.module.css";
 import { cx } from "../lib/cx";
 
@@ -238,7 +230,7 @@ function EgressControlCard(props: {
   onRefreshEgress: () => void;
   onSelectAirport: (tag: string) => void;
   onOpenStaticManager: () => void;
-  onOpenSubManager: () => void;
+  onOpenCreateGroup: () => void;
   dnsSettings: DnsSettings | null;
   dnsSaving: boolean;
   dnsFlushing: boolean;
@@ -268,6 +260,10 @@ function EgressControlCard(props: {
         ? chainState.options.airports
         : airportOptions.map((item) => item.tag),
     [chainState, airportOptions],
+  );
+  const customGroups = useMemo(
+    () => chainState?.options.customGroups ?? [],
+    [chainState],
   );
   const staticNodes = useMemo(
     () => chainState?.options.staticNodes ?? [],
@@ -459,6 +455,7 @@ function EgressControlCard(props: {
             <ChainPipeline
               hops={chainHops}
               airports={airports}
+              customGroups={customGroups}
               staticNodes={staticNodes}
               groupsByTag={groupsByTag}
               providersByName={props.providersByName}
@@ -467,7 +464,7 @@ function EgressControlCard(props: {
               onUpdateChain={props.onUpdateChain}
               onLocateNode={props.onLocateNode}
               onOpenStaticManager={props.onOpenStaticManager}
-              onOpenSubManager={props.onOpenSubManager}
+              onOpenCreateGroup={props.onOpenCreateGroup}
               resolveLeaf={resolveLeaf}
               isZh={isZh}
             />
@@ -493,12 +490,13 @@ function EgressControlCard(props: {
                   label={isZh ? "AIRPORT · 海外出口" : "AIRPORT"}
                   selectedAirport={selectedAirport}
                   airports={airports}
+                  customGroups={customGroups}
                   groupsByTag={groupsByTag}
                   providersByName={props.providersByName}
                   resolveLeaf={resolveLeaf}
                   onSelectAirport={props.onSelectAirport}
                   onLocateNode={props.onLocateNode}
-                  onOpenSubManager={props.onOpenSubManager}
+                  onOpenCreateGroup={props.onOpenCreateGroup}
                   isZh={isZh}
                 />
                 <FlowConnector active />
@@ -520,6 +518,7 @@ function EgressControlCard(props: {
                 <ChainPipeline
                   hops={chainHops}
                   airports={airports}
+                  customGroups={customGroups}
                   staticNodes={staticNodes}
                   groupsByTag={groupsByTag}
                   providersByName={props.providersByName}
@@ -528,7 +527,7 @@ function EgressControlCard(props: {
                   onUpdateChain={props.onUpdateChain}
                   onLocateNode={props.onLocateNode}
                   onOpenStaticManager={props.onOpenStaticManager}
-                  onOpenSubManager={props.onOpenSubManager}
+                  onOpenCreateGroup={props.onOpenCreateGroup}
                   resolveLeaf={resolveLeaf}
                   isZh={isZh}
                 />
@@ -864,10 +863,22 @@ export function GroupsView(props: { server: Server }) {
     nodeTag: string;
     nonce: number;
   } | null>(null);
-  const [subDialogOpen, setSubDialogOpen] = useState(false);
+  const [createDialogTab, setCreateDialogTab] = useState<"subscription" | "custom" | "compose" | null>(null);
+  const [addNodesTarget, setAddNodesTarget] = useState<{
+    group: string;
+    displayName: string;
+    isCustom: boolean;
+  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: "subscription"; name: string; count: number }
+    | { kind: "custom-group"; name: string; count: number }
+    | { kind: "node"; group: string; groupDisplayName: string; tag: string; isAirport: boolean }
+    | null
+  >(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [chainState, setChainState] = useState<ChainResponse | null>(null);
   const [chainSaving, setChainSaving] = useState(false);
-  const [staticDialogOpen, setStaticDialogOpen] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1008,13 +1019,49 @@ export function GroupsView(props: { server: Server }) {
     }
   };
 
-  const handleStaticNodesChanged = (res: ChainResponse) => {
+  const handleChainChanged = (res: ChainResponse, selectTab?: string) => {
     setChainState(res);
     if (res.detours) {
       setDetours(res.detours);
     }
+    if (selectTab) {
+      setActiveTabTag(selectTab);
+      saveStoredString(ACTIVE_GROUP_TAB_KEY, selectTab);
+    }
     api.reconnectNow();
     setEgressNonce((n) => n + 1);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleteBusy) {
+      return;
+    }
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      if (deleteTarget.kind === "subscription") {
+        const res = await deleteSubscription(props.server, deleteTarget.name);
+        handleSubscriptionChanged(res);
+      } else if (deleteTarget.kind === "custom-group") {
+        const res = await deleteCustomGroup(props.server, deleteTarget.name);
+        handleChainChanged(res);
+      } else {
+        const res = await deleteNodeFromGroup(props.server, deleteTarget.group, deleteTarget.tag);
+        handleChainChanged(res);
+        if (deleteTarget.isAirport) {
+          void fetchSubscriptionStatus(props.server).then((status) => {
+            if (status) {
+              setProviders(status.providers);
+            }
+          });
+        }
+      }
+      setDeleteTarget(null);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   const handleSelectStaticNode = (tag: string) => {
@@ -1240,6 +1287,27 @@ export function GroupsView(props: { server: Server }) {
     [visibleGroups, resolvedActiveTag],
   );
 
+  const customGroupNameSet = useMemo(
+    () => new Set((chainState?.options.customGroups ?? []).map((cg) => cg.name)),
+    [chainState],
+  );
+
+  const openAddNodesForCurrentOrStatic = () => {
+    if (activeGroup && (activeGroup.tag === "StaticIP" || customGroupNameSet.has(activeGroup.tag))) {
+      setAddNodesTarget({
+        group: activeGroup.tag,
+        displayName: activeGroup.tag === "StaticIP" ? (isZh ? "静态 IP" : "Static IPs") : activeGroup.tag,
+        isCustom: activeGroup.tag !== "StaticIP",
+      });
+      return;
+    }
+    setAddNodesTarget({
+      group: "StaticIP",
+      displayName: isZh ? "静态 IP" : "Static IPs",
+      isCustom: false,
+    });
+  };
+
   return (
     <div className="page">
       <PageHeader
@@ -1259,52 +1327,98 @@ export function GroupsView(props: { server: Server }) {
                 <Button
                   size="small"
                   disabled={chainSaving}
-                  onClick={() => setStaticDialogOpen(true)}
+                  onClick={openAddNodesForCurrentOrStatic}
                 >
                   <Icon name="add" size={16} />
-                  {isZh ? "静态 IP" : "Static IP"}
+                  {isZh ? "添加节点" : "Add Node"}
                 </Button>
               )}
+              <Button
+                size="small"
+                disabled={refreshingTarget !== null || chainSaving}
+                onClick={() => setCreateDialogTab("custom")}
+              >
+                <Icon name="add" size={16} />
+                {isZh ? "新建分组" : "New Group"}
+              </Button>
               {providers.length > 0 && (
-                <>
-                  <Button
-                    size="small"
-                    disabled={refreshingTarget !== null}
-                    onClick={() => setSubDialogOpen(true)}
-                  >
-                    <Icon name="add" size={16} />
-                    {isZh ? "添加订阅" : "Add Sub"}
-                  </Button>
-                  <Button
-                    size="small"
-                    disabled={refreshingTarget !== null}
-                    onClick={() => void handleRefresh()}
-                  >
-                    {refreshingTarget === "__all__" ? <Spinner /> : <Icon name="sync" size={16} />}
-                    {isZh ? "全部更新" : "Update All"}
-                  </Button>
-                </>
+                <Button
+                  size="small"
+                  disabled={refreshingTarget !== null}
+                  onClick={() => void handleRefresh()}
+                >
+                  {refreshingTarget === "__all__" ? <Spinner /> : <Icon name="sync" size={16} />}
+                  {isZh ? "全部更新" : "Update All"}
+                </Button>
               )}
             </div>
           ) : undefined
         }
       />
-      {subDialogOpen && (
-        <ManageSubscriptionsDialog
+      {createDialogTab && (
+        <CreateGroupDialog
           server={props.server}
+          initialTab={createDialogTab}
           providers={providers}
+          groups={groups.data.groups}
           isZh={isZh}
-          onClose={() => setSubDialogOpen(false)}
-          onChanged={handleSubscriptionChanged}
+          onClose={() => setCreateDialogTab(null)}
+          onSubscriptionChanged={handleSubscriptionChanged}
+          onChainChanged={handleChainChanged}
         />
       )}
-      {staticDialogOpen && (
-        <ManageStaticNodesDialog
+      {addNodesTarget && (
+        <AddNodesDialog
           server={props.server}
-          staticNodes={chainState?.options.staticNodes ?? []}
+          targetGroup={addNodesTarget.group}
+          targetDisplayName={addNodesTarget.displayName}
+          isCustomGroup={addNodesTarget.isCustom}
+          groups={groups.data.groups}
           isZh={isZh}
-          onClose={() => setStaticDialogOpen(false)}
-          onChanged={handleStaticNodesChanged}
+          onClose={() => setAddNodesTarget(null)}
+          onChanged={(res) => handleChainChanged(res)}
+        />
+      )}
+      {deleteTarget && (
+        <ConfirmDeleteDialog
+          title={
+            deleteTarget.kind === "subscription"
+              ? isZh
+                ? `删除机场订阅「${deleteTarget.name}」？`
+                : `Delete subscription "${deleteTarget.name}"?`
+              : deleteTarget.kind === "custom-group"
+                ? isZh
+                  ? `删除自定义分组「${deleteTarget.name}」？`
+                  : `Delete custom group "${deleteTarget.name}"?`
+                : isZh
+                  ? `删除节点「${deleteTarget.tag}」？`
+                  : `Delete node "${deleteTarget.tag}"?`
+          }
+          description={
+            deleteTarget.kind === "subscription"
+              ? isZh
+                ? `将删除该机场订阅及其全部 ${deleteTarget.count} 个节点；如果当前链路正在使用该机场，将自动调整链路。`
+                : `Removes this subscription and all ${deleteTarget.count} nodes.`
+              : deleteTarget.kind === "custom-group"
+                ? isZh
+                  ? `将删除自定义分组「${deleteTarget.name}」及其独占节点（共 ${deleteTarget.count} 项）；如果当前链路正在使用，将自动调整链路。`
+                  : `Removes custom group "${deleteTarget.name}" and its local nodes.`
+                : deleteTarget.isAirport
+                  ? isZh
+                    ? `将从「${deleteTarget.groupDisplayName}」中移除该节点，并自动加入该订阅的排除列表，下次刷新订阅也不会恢复。`
+                    : `Removes this node from "${deleteTarget.groupDisplayName}" and adds it to excludedNodes so future refreshes keep it excluded.`
+                  : isZh
+                    ? `将从「${deleteTarget.groupDisplayName}」中永久删除节点「${deleteTarget.tag}」，并同步更新配置文件。`
+                    : `Permanently removes "${deleteTarget.tag}" from "${deleteTarget.groupDisplayName}".`
+          }
+          busy={deleteBusy}
+          error={deleteError}
+          isZh={isZh}
+          onCancel={() => {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }}
+          onConfirm={() => void handleConfirmDelete()}
         />
       )}
       <StreamStates
@@ -1340,8 +1454,14 @@ export function GroupsView(props: { server: Server }) {
           egressInfo={egressInfo}
           onRefreshEgress={() => setEgressNonce((n) => n + 1)}
           onSelectAirport={handleSelectAirport}
-          onOpenStaticManager={() => setStaticDialogOpen(true)}
-          onOpenSubManager={() => setSubDialogOpen(true)}
+          onOpenStaticManager={() =>
+            setAddNodesTarget({
+              group: "StaticIP",
+              displayName: isZh ? "静态 IP" : "Static IPs",
+              isCustom: false,
+            })
+          }
+          onOpenCreateGroup={() => setCreateDialogTab("custom")}
           dnsSettings={dnsSettings}
           dnsSaving={dnsSaving}
           dnsFlushing={dnsFlushing}
@@ -1363,6 +1483,7 @@ export function GroupsView(props: { server: Server }) {
           <div className={styles.workspaceTabs} role="tablist" aria-label={isZh ? "切换节点分组" : "Switch proxy group"}>
             {visibleGroups.map((group) => {
               const isStaticPool = group.tag === "StaticIP";
+              const isCustomGroup = customGroupNameSet.has(group.tag);
               const isActive = group.tag === activeGroup.tag;
               const isInUse = activeGroupTagsInUse.has(group.tag);
               return (
@@ -1377,11 +1498,15 @@ export function GroupsView(props: { server: Server }) {
                   <span
                     className={cx(
                       styles.workspaceTabIcon,
-                      isStaticPool ? styles.workspaceTabIconStatic : styles.workspaceTabIconAirport,
+                      isStaticPool
+                        ? styles.workspaceTabIconStatic
+                        : isCustomGroup
+                          ? styles.workspaceTabIconCustom
+                          : styles.workspaceTabIconAirport,
                     )}
                     aria-hidden="true"
                   >
-                    <Icon name={isStaticPool ? "router" : "hub"} size={14} />
+                    <Icon name={isStaticPool ? "router" : isCustomGroup ? "folder" : "hub"} size={14} />
                   </span>
                   <span className={styles.workspaceTabName}>
                     {isStaticPool ? (isZh ? "静态 IP" : "Static IPs") : group.tag}
@@ -1397,20 +1522,38 @@ export function GroupsView(props: { server: Server }) {
                 </button>
               );
             })}
+            <button
+              type="button"
+              className={styles.workspaceAddTab}
+              disabled={refreshingTarget !== null || chainSaving}
+              title={isZh ? "添加机场订阅或新建自定义分组" : "Add subscription or create custom group"}
+              onClick={() => setCreateDialogTab("subscription")}
+            >
+              <Icon name="add" size={14} />
+              <span>{isZh ? "新建分组" : "New Group"}</span>
+            </button>
           </div>
 
           {(() => {
             const provider = providersByName.get(activeGroup.tag);
             const isStaticPool = activeGroup.tag === "StaticIP";
+            const isCustomGroup = customGroupNameSet.has(activeGroup.tag);
+            const groupDisplayName = isStaticPool ? (isZh ? "静态 IP" : "Static IPs") : activeGroup.tag;
+            const canDeleteGroup =
+              (isCustomGroup || (provider !== undefined && providers.length > 1)) &&
+              !chainSaving &&
+              refreshingTarget === null;
             return (
               <GroupPanel
                 key={activeGroup.tag}
                 group={activeGroup}
-                displayName={isStaticPool ? (isZh ? "静态 IP" : "Static IPs") : undefined}
+                displayName={isStaticPool ? groupDisplayName : undefined}
                 roleBadge={
                   isStaticPool
                     ? { label: isZh ? "落地节点池" : "Static Pool", tone: "info" as const }
-                    : null
+                    : isCustomGroup
+                      ? { label: isZh ? "自定义分组" : "Custom Group", tone: "good" as const }
+                      : null
                 }
                 detours={detours}
                 staticServers={isStaticPool ? staticServersByTag : undefined}
@@ -1429,17 +1572,64 @@ export function GroupsView(props: { server: Server }) {
                 refreshDisabled={refreshingTarget !== null}
                 onRefresh={provider ? () => void handleRefresh(activeGroup.tag) : undefined}
                 onSelectOverride={isStaticPool ? handleSelectStaticNode : undefined}
+                onDeleteNode={
+                  activeGroup.items.length > 1
+                    ? (nodeTag) => {
+                        setDeleteError(null);
+                        setDeleteTarget({
+                          kind: "node",
+                          group: activeGroup.tag,
+                          groupDisplayName,
+                          tag: nodeTag,
+                          isAirport: provider !== undefined,
+                        });
+                      }
+                    : undefined
+                }
                 extraAction={
-                  isStaticPool ? (
-                    <Button
-                      size="small"
-                      disabled={chainSaving}
-                      onClick={() => setStaticDialogOpen(true)}
-                    >
-                      <Icon name="add" size={14} />
-                      {isZh ? "管理" : "Manage"}
-                    </Button>
-                  ) : undefined
+                  <>
+                    {(isStaticPool || isCustomGroup) && (
+                      <Button
+                        size="small"
+                        disabled={chainSaving}
+                        onClick={() =>
+                          setAddNodesTarget({
+                            group: activeGroup.tag,
+                            displayName: groupDisplayName,
+                            isCustom: isCustomGroup,
+                          })
+                        }
+                      >
+                        <Icon name="add" size={14} />
+                        {isZh ? "添加节点" : "Add Node"}
+                      </Button>
+                    )}
+                    {(isCustomGroup || provider !== undefined) && (
+                      <Button
+                        size="small"
+                        variant="danger"
+                        disabled={!canDeleteGroup}
+                        title={
+                          provider !== undefined && providers.length <= 1
+                            ? isZh
+                              ? "至少保留一个机场订阅"
+                              : "Keep at least one subscription"
+                            : undefined
+                        }
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeleteTarget(
+                            isCustomGroup
+                              ? { kind: "custom-group", name: activeGroup.tag, count: activeGroup.items.length }
+                              : { kind: "subscription", name: activeGroup.tag, count: activeGroup.items.length },
+                          );
+                        }}
+                      >
+                        <Icon name="delete" size={14} />
+                        {isCustomGroup ? (isZh ? "删除分组" : "Delete Group") : isZh ? "删除机场" : "Delete Sub"}
+                      </Button>
+                    )}
+                  </>
                 }
               />
             );
@@ -1464,6 +1654,7 @@ function GroupPanel(props: {
   refreshDisabled?: boolean;
   onRefresh?: () => void;
   onSelectOverride?: (tag: string) => void;
+  onDeleteNode?: (tag: string) => void;
   extraAction?: ReactNode;
 }) {
   const api = useApi();
@@ -1904,6 +2095,7 @@ function GroupPanel(props: {
                 }
               }}
               onSelect={() => selectItem(item)}
+              onDelete={props.onDeleteNode ? () => props.onDeleteNode?.(item.tag) : undefined}
             />
           ))}
         </div>
@@ -1922,6 +2114,7 @@ function GroupItemCard(props: {
   groupFresh?: boolean;
   buttonRef?: (el: HTMLButtonElement | null) => void;
   onSelect: () => void;
+  onDelete?: () => void;
 }) {
   const api = useApi();
   const { t, language } = useI18n();
@@ -1989,614 +2182,69 @@ function GroupItemCard(props: {
       <MenuItem icon="speed" onSelect={runItemURLTest}>
         {t("URL test")}
       </MenuItem>
+      {props.onDelete && (
+        <MenuItem icon="delete" danger onSelect={props.onDelete}>
+          {isZh ? "删除节点" : "Delete Node"}
+        </MenuItem>
+      )}
     </>,
   );
 
   return (
     <>
-      <button
-        ref={props.buttonRef}
-        type="button"
-        className={cx(
-          styles.groupItem,
-          props.selected && styles.selected,
-          props.located && styles.groupItemLocated,
-          isTesting && styles.groupItemTesting,
-          isFresh && styles.groupItemFresh,
-        )}
-        title={tooltip}
-        onClick={props.onSelect}
-        {...menu.triggerProps}
-      >
-        <span className={styles.itemTag}>{item.tag}</span>
-        {displayServer && <span className={styles.itemChain}>{displayServer}</span>}
-        <span className={styles.itemMeta}>
-          <span className={styles.itemType}>{proxyDisplayType(item.type)}</span>
-          {isTesting ? (
-            <span className={styles.testingChip}>
-              <Spinner />
-              <span>{isZh ? "测速中" : "Testing"}</span>
-            </span>
-          ) : (
-            item.urlTestDelay > 0 && (
-              <span
-                className={cx(
-                  styles.delayChip,
-                  styles[urlTestDelayTone(item.urlTestDelay)],
-                  isFresh && styles.delayChipPop,
-                )}
-              >
-                {item.urlTestDelay}ms
-              </span>
-            )
+      <div className={styles.groupItemWrap}>
+        <button
+          ref={props.buttonRef}
+          type="button"
+          className={cx(
+            styles.groupItem,
+            props.selected && styles.selected,
+            props.located && styles.groupItemLocated,
+            isTesting && styles.groupItemTesting,
+            isFresh && styles.groupItemFresh,
           )}
-        </span>
-      </button>
+          title={tooltip}
+          onClick={props.onSelect}
+          {...menu.triggerProps}
+        >
+          <span className={styles.itemTag}>{item.tag}</span>
+          {displayServer && <span className={styles.itemChain}>{displayServer}</span>}
+          <span className={styles.itemMeta}>
+            <span className={styles.itemType}>{proxyDisplayType(item.type)}</span>
+            {isTesting ? (
+              <span className={styles.testingChip}>
+                <Spinner />
+                <span>{isZh ? "测速中" : "Testing"}</span>
+              </span>
+            ) : (
+              item.urlTestDelay > 0 && (
+                <span
+                  className={cx(
+                    styles.delayChip,
+                    styles[urlTestDelayTone(item.urlTestDelay)],
+                    isFresh && styles.delayChipPop,
+                  )}
+                >
+                  {item.urlTestDelay}ms
+                </span>
+              )
+            )}
+          </span>
+        </button>
+        {props.onDelete && (
+          <button
+            type="button"
+            className={styles.itemDeleteBtn}
+            title={isZh ? `删除节点：${item.tag}` : `Delete ${item.tag}`}
+            aria-label={isZh ? `删除节点 ${item.tag}` : `Delete node ${item.tag}`}
+            onClick={props.onDelete}
+          >
+            <Icon name="delete" size={13} />
+          </button>
+        )}
+      </div>
       {menu.element}
     </>
   );
 }
 
-function ManageSubscriptionsDialog(props: {
-  server: Server;
-  providers: SubscriptionProvider[];
-  isZh: boolean;
-  onClose: () => void;
-  onChanged: (res: SubscriptionRefreshResponse) => void;
-}) {
-  const { isZh, providers } = props;
-  const [name, setName] = useState("");
-  const [url, setUrl] = useState("");
-  const [subType, setSubType] = useState<"urltest" | "selector">("urltest");
-  const [filterJunk, setFilterJunk] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [deletingName, setDeletingName] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const busy = submitting || deletingName !== null;
-
-  const handleAdd = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) {
-      return;
-    }
-    const trimmedName = name.trim();
-    const trimmedUrl = url.trim();
-    if (!trimmedName) {
-      setErrorMsg(isZh ? "请输入机场名称" : "Please enter a subscription name");
-      return;
-    }
-    if (!/^https?:\/\//i.test(trimmedUrl)) {
-      setErrorMsg(isZh ? "订阅链接需以 http:// 或 https:// 开头" : "URL must start with http:// or https://");
-      return;
-    }
-
-    setErrorMsg(null);
-    setSubmitting(true);
-    try {
-      const payload: AddSubscriptionPayload = {
-        name: trimmedName,
-        url: trimmedUrl,
-        type: subType,
-        filterJunk,
-        filterIpv6Only: filterJunk,
-      };
-      const res = await addSubscription(props.server, payload);
-      props.onChanged(res);
-      props.onClose();
-    } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleDelete = async (targetName: string) => {
-    if (busy) {
-      return;
-    }
-    if (confirmDelete !== targetName) {
-      setConfirmDelete(targetName);
-      return;
-    }
-    setErrorMsg(null);
-    setDeletingName(targetName);
-    try {
-      const res = await deleteSubscription(props.server, targetName);
-      setConfirmDelete(null);
-      props.onChanged(res);
-    } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : String(error));
-    } finally {
-      setDeletingName(null);
-    }
-  };
-
-  return (
-    <Dialog onClose={() => !busy && props.onClose()} className={styles.subDialog}>
-      <div className={styles.subDialogHead}>
-        <h3>{isZh ? "添加 / 管理订阅" : "Add / Manage Subscriptions"}</h3>
-        <IconButton
-          aria-label={isZh ? "关闭" : "Close"}
-          disabled={busy}
-          onClick={props.onClose}
-        >
-          <Icon name="close" size={18} />
-        </IconButton>
-      </div>
-      <p className={styles.subDialogHint}>
-        {isZh
-          ? "粘贴任意机场订阅链接（支持 Clash YAML / V2Ray / Base64 / sing-box），自动转换并同步到 Proxy 与 AI 组。"
-          : "Paste any Clash YAML, V2Ray/Base64 URI, or sing-box JSON subscription URL to auto-convert and sync into Proxy & AI."}
-      </p>
-
-      <form className={styles.subForm} onSubmit={(e) => void handleAdd(e)}>
-        <Field label={isZh ? "机场名称" : "Name"}>
-          <input
-            type="text"
-            className="input"
-            value={name}
-            disabled={busy}
-            placeholder={isZh ? "例如：MyAirport（字母/数字/中文/_/-）" : "e.g. MyAirport"}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </Field>
-        <Field label={isZh ? "订阅链接" : "Subscription URL"}>
-          <input
-            type="url"
-            className="input"
-            value={url}
-            disabled={busy}
-            placeholder="https://..."
-            onChange={(e) => setUrl(e.target.value)}
-          />
-        </Field>
-        <div className={styles.subModeRow}>
-          <span className={styles.subModeLabel}>{isZh ? "节点模式" : "Group Mode"}</span>
-          <div className={styles.subModePills}>
-            <button
-              type="button"
-              className={cx(styles.subModeBtn, subType === "urltest" && styles.subModeBtnActive)}
-              disabled={busy}
-              onClick={() => setSubType("urltest")}
-            >
-              {isZh ? "自动测速 (URLTest)" : "Auto (URLTest)"}
-            </button>
-            <button
-              type="button"
-              className={cx(styles.subModeBtn, subType === "selector" && styles.subModeBtnActive)}
-              disabled={busy}
-              onClick={() => setSubType("selector")}
-            >
-              {isZh ? "手动选节点 (Selector)" : "Manual (Selector)"}
-            </button>
-          </div>
-        </div>
-        <Toggle
-          label={isZh ? "自动过滤无效提示节点与纯 IPv6" : "Filter info/junk nodes & IPv6-only"}
-          value={filterJunk}
-          disabled={busy}
-          onChange={setFilterJunk}
-        />
-        {errorMsg && <div className={styles.subError}>{errorMsg}</div>}
-        <div className={styles.subFormActions}>
-          <Button type="button" disabled={busy} onClick={props.onClose}>
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-          <Button type="submit" variant="primary" disabled={busy}>
-            {submitting ? <Spinner /> : <Icon name="add" size={16} />}
-            {submitting
-              ? isZh
-                ? "拉取并转换中..."
-                : "Converting..."
-              : isZh
-                ? "添加并自动转换"
-                : "Add & Convert"}
-          </Button>
-        </div>
-      </form>
-
-      {providers.length > 0 && (
-        <div className={styles.subListSection}>
-          <div className={styles.subListTitle}>
-            {isZh ? `当前订阅 (${providers.length})` : `Current Subscriptions (${providers.length})`}
-          </div>
-          <div className={styles.subList}>
-            {providers.map((p) => {
-              const isDeleting = deletingName === p.name;
-              const isConfirming = confirmDelete === p.name;
-              return (
-                <div key={p.name} className={styles.subListItem}>
-                  <div className={styles.subListInfo}>
-                    <span className={styles.subListName}>{p.name}</span>
-                    <Badge tone="neutral">
-                      {p.type === "selector" ? "Selector" : "URLTest"}
-                    </Badge>
-                    <span className={styles.subListCount}>
-                      {isZh ? `${p.nodes} 节点` : `${p.nodes} nodes`}
-                    </span>
-                  </div>
-                  <Button
-                    size="small"
-                    variant={isConfirming ? "danger" : undefined}
-                    disabled={busy || providers.length <= 1}
-                    title={
-                      providers.length <= 1
-                        ? isZh
-                          ? "至少保留一个订阅"
-                          : "Keep at least one subscription"
-                        : undefined
-                    }
-                    onClick={() => void handleDelete(p.name)}
-                  >
-                    {isDeleting ? <Spinner /> : <Icon name="delete" size={14} />}
-                    {isConfirming ? (isZh ? "确认删除?" : "Confirm?") : isZh ? "删除" : "Delete"}
-                  </Button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </Dialog>
-  );
-}
-
-const SS_METHODS = [
-  "aes-256-gcm",
-  "aes-128-gcm",
-  "chacha20-ietf-poly1305",
-  "2022-blake3-aes-256-gcm",
-  "2022-blake3-aes-128-gcm",
-] as const;
-
-function ManageStaticNodesDialog(props: {
-  server: Server;
-  staticNodes: StaticNodeInfo[];
-  isZh: boolean;
-  onClose: () => void;
-  onChanged: (res: ChainResponse) => void;
-}) {
-  const { isZh, staticNodes } = props;
-  const [inputMode, setInputMode] = useState<"uri" | "manual">("uri");
-  const [uriText, setUriText] = useState("");
-  const [name, setName] = useState("");
-  const [proto, setProto] = useState<"socks5" | "ss">("socks5");
-  const [serverHost, setServerHost] = useState("");
-  const [port, setPort] = useState("1080");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [method, setMethod] = useState<string>(SS_METHODS[0]);
-  const [submitting, setSubmitting] = useState(false);
-  const [deletingTag, setDeletingTag] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const busy = submitting || deletingTag !== null;
-
-  const handleAdd = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) {
-      return;
-    }
-    let payload: AddStaticNodePayload;
-    if (inputMode === "uri") {
-      const trimmedUri = uriText.trim();
-      if (!trimmedUri) {
-        setErrorMsg(isZh ? "请粘贴节点链接或 sing-box JSON" : "Please paste a node URI or sing-box JSON");
-        return;
-      }
-      payload = {
-        uri: trimmedUri,
-        name: name.trim() || undefined,
-      };
-    } else {
-      const trimmedName = name.trim();
-      const trimmedServer = serverHost.trim();
-      const parsedPort = Number.parseInt(port, 10);
-      if (!trimmedName) {
-        setErrorMsg(isZh ? "请输入节点名称" : "Please enter a node name");
-        return;
-      }
-      if (!trimmedServer) {
-        setErrorMsg(isZh ? "请输入服务器 IP 或域名" : "Please enter server host or IP");
-        return;
-      }
-      if (!Number.isFinite(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-        setErrorMsg(isZh ? "端口需为 1-65535 之间的数字" : "Port must be between 1 and 65535");
-        return;
-      }
-      if (proto === "ss" && !password) {
-        setErrorMsg(isZh ? "Shadowsocks 节点必须填写密码" : "Password is required for Shadowsocks");
-        return;
-      }
-      payload = {
-        name: trimmedName,
-        type: proto,
-        server: trimmedServer,
-        port: parsedPort,
-        username: proto === "socks5" ? username.trim() || undefined : undefined,
-        password: password || undefined,
-        method: proto === "ss" ? method : undefined,
-      };
-    }
-
-    setErrorMsg(null);
-    setSubmitting(true);
-    try {
-      const res = await addStaticNode(props.server, payload);
-      props.onChanged(res);
-      setUriText("");
-      setName("");
-      setServerHost("");
-      setUsername("");
-      setPassword("");
-    } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleDelete = async (tag: string) => {
-    if (busy) {
-      return;
-    }
-    if (confirmDelete !== tag) {
-      setConfirmDelete(tag);
-      return;
-    }
-    setErrorMsg(null);
-    setDeletingTag(tag);
-    try {
-      const res = await deleteStaticNode(props.server, tag);
-      setConfirmDelete(null);
-      props.onChanged(res);
-    } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : String(error));
-    } finally {
-      setDeletingTag(null);
-    }
-  };
-
-  return (
-    <Dialog onClose={() => !busy && props.onClose()} className={styles.subDialog}>
-      <div className={styles.subDialogHead}>
-        <h3>{isZh ? "管理静态 IP 落地节点" : "Manage Static IP Nodes"}</h3>
-        <IconButton
-          aria-label={isZh ? "关闭" : "Close"}
-          disabled={busy}
-          onClick={props.onClose}
-        >
-          <Icon name="close" size={18} />
-        </IconButton>
-      </div>
-      <p className={styles.subDialogHint}>
-        {isZh
-          ? "添加的静态 IP 会自动加入「静态 IP」节点池，可在出口中枢任意编排为单跳直连或链式落地。"
-          : "Added static IPs join the Static IP pool and can be composed as single-hop or chained exits."}
-      </p>
-
-      <div className={styles.subModeRow}>
-        <span className={styles.subModeLabel}>{isZh ? "添加方式" : "Input Mode"}</span>
-        <div className={styles.subModePills}>
-          <button
-            type="button"
-            className={cx(styles.subModeBtn, inputMode === "uri" && styles.subModeBtnActive)}
-            disabled={busy}
-            onClick={() => {
-              setInputMode("uri");
-              setErrorMsg(null);
-            }}
-          >
-            {isZh ? "粘贴节点链接" : "Paste URI / JSON"}
-          </button>
-          <button
-            type="button"
-            className={cx(styles.subModeBtn, inputMode === "manual" && styles.subModeBtnActive)}
-            disabled={busy}
-            onClick={() => {
-              setInputMode("manual");
-              setErrorMsg(null);
-            }}
-          >
-            {isZh ? "手动填写" : "Manual"}
-          </button>
-        </div>
-      </div>
-
-      <form className={styles.subForm} onSubmit={(e) => void handleAdd(e)}>
-        {inputMode === "uri" ? (
-          <>
-            <Field label={isZh ? "节点链接或 sing-box JSON" : "Node URI or sing-box JSON"}>
-              <textarea
-                className={cx("input", styles.staticTextarea)}
-                rows={3}
-                value={uriText}
-                disabled={busy}
-                placeholder={
-                  isZh
-                    ? "支持 socks5:// / ss:// / vless:// / trojan:// / hysteria2:// / vmess:// / tuic:// 或 sing-box JSON"
-                    : "socks5://, ss://, vless://, trojan://, hysteria2://, vmess://, tuic:// or sing-box JSON"
-                }
-                onChange={(e) => setUriText(e.target.value)}
-              />
-            </Field>
-            <Field label={isZh ? "自定义名称（可选，默认取链接 # 备注）" : "Custom Name (optional)"}>
-              <input
-                type="text"
-                className="input"
-                value={name}
-                disabled={busy}
-                placeholder={isZh ? "例如：us-home-vps" : "e.g. us-home-vps"}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </Field>
-          </>
-        ) : (
-          <>
-            <div className={styles.subModeRow}>
-              <span className={styles.subModeLabel}>{isZh ? "协议" : "Protocol"}</span>
-              <div className={styles.subModePills}>
-                <button
-                  type="button"
-                  className={cx(styles.subModeBtn, proto === "socks5" && styles.subModeBtnActive)}
-                  disabled={busy}
-                  onClick={() => setProto("socks5")}
-                >
-                  SOCKS5
-                </button>
-                <button
-                  type="button"
-                  className={cx(styles.subModeBtn, proto === "ss" && styles.subModeBtnActive)}
-                  disabled={busy}
-                  onClick={() => setProto("ss")}
-                >
-                  Shadowsocks
-                </button>
-              </div>
-            </div>
-            <Field label={isZh ? "节点名称" : "Node Name"}>
-              <input
-                type="text"
-                className="input"
-                value={name}
-                disabled={busy}
-                placeholder={isZh ? "例如：us-vps" : "e.g. us-vps"}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </Field>
-            <div className={styles.staticTwoCol}>
-              <Field label={isZh ? "服务器地址" : "Server"}>
-                <input
-                  type="text"
-                  className="input"
-                  value={serverHost}
-                  disabled={busy}
-                  placeholder="1.2.3.4"
-                  onChange={(e) => setServerHost(e.target.value)}
-                />
-              </Field>
-              <Field label={isZh ? "端口" : "Port"}>
-                <input
-                  type="number"
-                  className="input"
-                  value={port}
-                  disabled={busy}
-                  min={1}
-                  max={65535}
-                  onChange={(e) => setPort(e.target.value)}
-                />
-              </Field>
-            </div>
-            {proto === "socks5" ? (
-              <div className={styles.staticTwoCol}>
-                <Field label={isZh ? "用户名（可选）" : "Username (optional)"}>
-                  <input
-                    type="text"
-                    className="input"
-                    value={username}
-                    disabled={busy}
-                    onChange={(e) => setUsername(e.target.value)}
-                  />
-                </Field>
-                <Field label={isZh ? "密码（可选）" : "Password (optional)"}>
-                  <input
-                    type="password"
-                    className="input"
-                    value={password}
-                    disabled={busy}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                </Field>
-              </div>
-            ) : (
-              <div className={styles.staticTwoCol}>
-                <Field label={isZh ? "加密方式" : "Cipher Method"}>
-                  <select
-                    className={styles.hopSelect}
-                    value={method}
-                    disabled={busy}
-                    onChange={(e) => setMethod(e.target.value)}
-                  >
-                    {SS_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label={isZh ? "密码" : "Password"}>
-                  <input
-                    type="password"
-                    className="input"
-                    value={password}
-                    disabled={busy}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                </Field>
-              </div>
-            )}
-          </>
-        )}
-        {errorMsg && <div className={styles.subError}>{errorMsg}</div>}
-        <div className={styles.subFormActions}>
-          <Button type="button" disabled={busy} onClick={props.onClose}>
-            {isZh ? "关闭" : "Close"}
-          </Button>
-          <Button type="submit" variant="primary" disabled={busy}>
-            {submitting ? <Spinner /> : <Icon name="add" size={16} />}
-            {submitting
-              ? isZh
-                ? "添加并应用..."
-                : "Adding..."
-              : isZh
-                ? "添加到静态 IP 池"
-                : "Add Static IP"}
-          </Button>
-        </div>
-      </form>
-
-      {staticNodes.length > 0 && (
-        <div className={styles.subListSection}>
-          <div className={styles.subListTitle}>
-            {isZh ? `当前静态 IP (${staticNodes.length})` : `Current Static IPs (${staticNodes.length})`}
-          </div>
-          <div className={styles.subList}>
-            {staticNodes.map((node) => {
-              const isDeleting = deletingTag === node.tag;
-              const isConfirming = confirmDelete === node.tag;
-              const endpoint = node.server ? `${node.server}${node.serverPort ? `:${node.serverPort}` : ""}` : "";
-              return (
-                <div key={node.tag} className={styles.subListItem}>
-                  <div className={styles.subListInfo}>
-                    <span className={styles.subListName}>{node.tag}</span>
-                    <Badge tone="neutral">{proxyDisplayType(node.type)}</Badge>
-                    {endpoint && <span className={styles.subListCount}>{endpoint}</span>}
-                  </div>
-                  <Button
-                    size="small"
-                    variant={isConfirming ? "danger" : undefined}
-                    disabled={busy || staticNodes.length <= 1}
-                    title={
-                      staticNodes.length <= 1
-                        ? isZh
-                          ? "至少保留一个静态 IP 节点"
-                          : "Keep at least one static IP node"
-                        : undefined
-                    }
-                    onClick={() => void handleDelete(node.tag)}
-                  >
-                    {isDeleting ? <Spinner /> : <Icon name="delete" size={14} />}
-                    {isConfirming ? (isZh ? "确认删除?" : "Confirm?") : isZh ? "删除" : "Delete"}
-                  </Button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </Dialog>
-  );
-}

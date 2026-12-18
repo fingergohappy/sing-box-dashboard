@@ -106,9 +106,32 @@ export interface StaticNodeInfo {
   detour?: string;
 }
 
+export interface CustomGroupInfo {
+  name: string;
+  type: "selector" | "urltest" | string;
+  nodes: number;
+  members: StaticNodeInfo[];
+}
+
 export interface ChainOptions {
   airports: string[];
+  customGroups?: CustomGroupInfo[];
   staticNodes: StaticNodeInfo[];
+}
+
+export interface CreateCustomGroupPayload {
+  name: string;
+  type: "selector" | "urltest";
+  uris?: string;
+  manualNode?: AddStaticNodePayload;
+  existingTags?: string[];
+}
+
+export interface AddGroupNodesPayload {
+  group: string;
+  uris?: string;
+  manualNode?: AddStaticNodePayload;
+  existingTags?: string[];
 }
 
 export interface ChainResponse {
@@ -631,4 +654,112 @@ export function getTrafficUsage(
   const percent = Math.min(100, Math.max(0, Math.round((used / info.total) * 100)));
   const tone = percent >= 90 ? "bad" : percent >= 70 ? "medium" : "good";
   return { percent, tone };
+}
+
+export async function createCustomGroup(
+  server: Server,
+  payload: CreateCustomGroupPayload,
+): Promise<ChainResponse> {
+  const endpoint = buildRefreshEndpoint(server.url, "/custom-groups");
+  if (!endpoint) {
+    throw new Error("Refresh service unavailable for this server");
+  }
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      ...authHeaders(server),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  let data: ChainResponse | null = null;
+  try {
+    data = (await response.json()) as ChainResponse;
+  } catch {
+    // Non-JSON response handled below.
+  }
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || `Create custom group failed (HTTP ${response.status})`);
+  }
+  return data;
+}
+
+export async function deleteCustomGroup(
+  server: Server,
+  name: string,
+): Promise<ChainResponse> {
+  const endpoint = buildRefreshEndpoint(server.url, `/custom-groups?name=${encodeURIComponent(name)}`);
+  if (!endpoint) {
+    throw new Error("Refresh service unavailable for this server");
+  }
+  const response = await fetch(endpoint, {
+    method: "DELETE",
+    headers: authHeaders(server),
+  });
+  let data: ChainResponse | null = null;
+  try {
+    data = (await response.json()) as ChainResponse;
+  } catch {
+    // Non-JSON response handled below.
+  }
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || `Delete custom group failed (HTTP ${response.status})`);
+  }
+  return data;
+}
+
+export async function addNodesToGroup(
+  server: Server,
+  payload: AddGroupNodesPayload,
+): Promise<ChainResponse> {
+  const endpoint = buildRefreshEndpoint(server.url, "/groups/nodes");
+  if (!endpoint) {
+    throw new Error("Refresh service unavailable for this server");
+  }
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      ...authHeaders(server),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  let data: ChainResponse | null = null;
+  try {
+    data = (await response.json()) as ChainResponse;
+  } catch {
+    // Non-JSON response handled below.
+  }
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || `Add nodes failed (HTTP ${response.status})`);
+  }
+  return data;
+}
+
+export async function deleteNodeFromGroup(
+  server: Server,
+  group: string,
+  tag: string,
+): Promise<ChainResponse> {
+  const endpoint = buildRefreshEndpoint(
+    server.url,
+    `/groups/nodes?group=${encodeURIComponent(group)}&tag=${encodeURIComponent(tag)}`,
+  );
+  if (!endpoint) {
+    throw new Error("Refresh service unavailable for this server");
+  }
+  const response = await fetch(endpoint, {
+    method: "DELETE",
+    headers: authHeaders(server),
+  });
+  let data: ChainResponse | null = null;
+  try {
+    data = (await response.json()) as ChainResponse;
+  } catch {
+    // Non-JSON response handled below.
+  }
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || `Delete node failed (HTTP ${response.status})`);
+  }
+  return data;
 }

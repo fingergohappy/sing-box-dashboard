@@ -786,6 +786,44 @@
   background: var(--info-soft);
 }
 
+.workspace-tab-icon-custom {
+  color: var(--good);
+  background: var(--good-soft);
+}
+
+.workspace-add-tab {
+  display: inline-flex;
+  gap: var(--space-6);
+  align-items: center;
+  padding: var(--space-8) var(--space-12);
+  margin-inline-start: auto;
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+  cursor: pointer;
+  background: transparent;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  transition: color var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.workspace-add-tab:hover:not(:disabled) {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.workspace-add-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.workspace-add-tab:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 .workspace-tab-name {
   white-space: nowrap;
 }
@@ -910,6 +948,52 @@
   gap: var(--space-10);
   padding-top: var(--space-4);
   margin-top: 0;
+}
+
+.group-item-wrap {
+  position: relative;
+  display: flex;
+}
+
+.group-item-wrap .group-item {
+  flex: 1;
+}
+
+.item-delete-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: var(--z-sticky-header);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--text-faint);
+  cursor: pointer;
+  background: color-mix(in oklab, var(--card) 92%, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  opacity: 0;
+  transition: opacity var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.group-item-wrap:hover .item-delete-btn,
+.group-item-wrap:focus-within .item-delete-btn,
+.item-delete-btn:focus-visible {
+  opacity: 1;
+}
+
+.item-delete-btn:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: color-mix(in oklab, var(--danger) 45%, transparent);
+}
+
+.item-delete-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .group-item {
@@ -1061,7 +1145,53 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .group-item {
+  .group-item-wrap {
+  position: relative;
+  display: flex;
+}
+
+.group-item-wrap .group-item {
+  flex: 1;
+}
+
+.item-delete-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: var(--z-sticky-header);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--text-faint);
+  cursor: pointer;
+  background: color-mix(in oklab, var(--card) 92%, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  opacity: 0;
+  transition: opacity var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.group-item-wrap:hover .item-delete-btn,
+.group-item-wrap:focus-within .item-delete-btn,
+.item-delete-btn:focus-visible {
+  opacity: 1;
+}
+
+.item-delete-btn:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: color-mix(in oklab, var(--danger) 45%, transparent);
+}
+
+.item-delete-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.group-item {
     transition:
       transform 160ms ease-out,
       border-color var(--transition-fast),
@@ -1170,6 +1300,122 @@
   gap: var(--space-8);
   align-items: center;
   justify-content: flex-end;
+}
+
+dialog.manage-dialog {
+  width: min(620px, calc(100vw - var(--space-32)));
+  max-width: min(620px, calc(100vw - var(--space-32)));
+}
+
+dialog.confirm-dialog {
+  width: min(460px, calc(100vw - var(--space-32)));
+  max-width: min(460px, calc(100vw - var(--space-32)));
+}
+
+.confirm-desc {
+  margin: 0 0 var(--space-14);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.dialog-tabs {
+  display: flex;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  margin-bottom: var(--space-12);
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.dialog-tab {
+  flex: 1;
+  padding: var(--space-6) var(--space-10);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  transition: color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.dialog-tab:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.dialog-tab-active {
+  color: var(--accent-strong);
+  background: var(--card);
+  box-shadow: var(--shadow-control);
+}
+
+.compose-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.compose-head {
+  display: flex;
+  gap: var(--space-8);
+  align-items: center;
+}
+
+.compose-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-height: 240px;
+  padding: var(--space-6);
+  overflow-y: auto;
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.compose-item {
+  display: flex;
+  gap: var(--space-8);
+  align-items: center;
+  width: 100%;
+  padding: var(--space-6) var(--space-10);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+
+.compose-item:hover {
+  background: var(--hover);
+}
+
+.compose-item-selected {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: color-mix(in oklab, var(--accent) 42%, transparent);
+}
+
+.compose-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compose-item-meta {
+  composes: text-mono-caption from global;
+  flex-shrink: 0;
+  color: var(--text-faint);
 }
 
 .sub-dialog {

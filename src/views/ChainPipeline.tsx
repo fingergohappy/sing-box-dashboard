@@ -5,6 +5,7 @@ import {
   formatSubClock,
   formatTrafficSummary,
   getTrafficUsage,
+  type CustomGroupInfo,
   type OutboundDetourInfo,
   type StaticNodeInfo,
   type SubscriptionProvider,
@@ -17,7 +18,7 @@ import type { Group } from "../gen/daemon/started_service_pb";
 import { cx } from "../lib/cx";
 import styles from "./ChainPipeline.module.css";
 
-type PickerTab = "all" | "airports" | "static";
+type PickerTab = "all" | "airports" | "custom" | "static";
 
 type ResolveLeafFn = (
   startTag: string,
@@ -93,6 +94,7 @@ function NodePickerDialog(props: {
   pickerState?: ChainPickerState;
   usedHopIndexByTag: Map<string, number>;
   airports: string[];
+  customGroups: CustomGroupInfo[];
   staticNodes: StaticNodeInfo[];
   groupsByTag: Map<string, Group>;
   providersByName: Map<string, SubscriptionProvider>;
@@ -102,7 +104,7 @@ function NodePickerDialog(props: {
   onSelect: (tag: string) => void;
   onClose: () => void;
   onOpenStaticManager?: () => void;
-  onOpenSubManager?: () => void;
+  onOpenCreateGroup?: () => void;
 }) {
   const {
     title,
@@ -111,6 +113,7 @@ function NodePickerDialog(props: {
     pickerState,
     usedHopIndexByTag,
     airports,
+    customGroups,
     staticNodes,
     groupsByTag,
     providersByName,
@@ -151,6 +154,19 @@ function NodePickerDialog(props: {
     });
   }, [airports, normalizedQuery, resolveLeaf, groupsByTag]);
 
+  const filteredCustom = useMemo(() => {
+    if (!normalizedQuery) {
+      return customGroups;
+    }
+    return customGroups.filter((cg) => {
+      if (cg.name.toLowerCase().includes(normalizedQuery)) {
+        return true;
+      }
+      const leaf = resolveLeaf(cg.name, groupsByTag).leaf;
+      return leaf.toLowerCase().includes(normalizedQuery);
+    });
+  }, [customGroups, normalizedQuery, resolveLeaf, groupsByTag]);
+
   const filteredStatic = useMemo(() => {
     if (airportsOnly) {
       return [];
@@ -165,10 +181,14 @@ function NodePickerDialog(props: {
   }, [airportsOnly, staticNodes, normalizedQuery]);
 
   const showStaticSection = !airportsOnly && staticNodes.length > 0;
-  const showTabs = showStaticSection && airports.length > 0;
+  const showCustomSection = customGroups.length > 0;
+  const activeCategoryCount =
+    (airports.length > 0 ? 1 : 0) + (showCustomSection ? 1 : 0) + (showStaticSection ? 1 : 0);
+  const showTabs = activeCategoryCount > 1;
   const renderAirports = filteredAirports.length > 0 && (tab === "all" || tab === "airports");
+  const renderCustom = filteredCustom.length > 0 && (tab === "all" || tab === "custom");
   const renderStatic = filteredStatic.length > 0 && (tab === "all" || tab === "static");
-  const isEmpty = !renderAirports && !renderStatic;
+  const isEmpty = !renderAirports && !renderCustom && !renderStatic;
 
   const handleTestStatic = (tag: string) => {
     if (testingTags.has(tag)) {
@@ -245,24 +265,39 @@ function NodePickerDialog(props: {
                 >
                   {isZh ? "全部" : "All"}
                 </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === "airports"}
-                  className={cx(styles.filterTab, tab === "airports" && styles.filterTabActive)}
-                  onClick={() => setTab("airports")}
-                >
-                  {isZh ? `机场 (${filteredAirports.length})` : `Airports (${filteredAirports.length})`}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === "static"}
-                  className={cx(styles.filterTab, tab === "static" && styles.filterTabActive)}
-                  onClick={() => setTab("static")}
-                >
-                  {isZh ? `静态 IP (${filteredStatic.length})` : `Static (${filteredStatic.length})`}
-                </button>
+                {airports.length > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === "airports"}
+                    className={cx(styles.filterTab, tab === "airports" && styles.filterTabActive)}
+                    onClick={() => setTab("airports")}
+                  >
+                    {isZh ? `机场 (${filteredAirports.length})` : `Airports (${filteredAirports.length})`}
+                  </button>
+                )}
+                {showCustomSection && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === "custom"}
+                    className={cx(styles.filterTab, tab === "custom" && styles.filterTabActive)}
+                    onClick={() => setTab("custom")}
+                  >
+                    {isZh ? `自定义 (${filteredCustom.length})` : `Custom (${filteredCustom.length})`}
+                  </button>
+                )}
+                {showStaticSection && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === "static"}
+                    className={cx(styles.filterTab, tab === "static" && styles.filterTabActive)}
+                    onClick={() => setTab("static")}
+                  >
+                    {isZh ? `静态 IP (${filteredStatic.length})` : `Static (${filteredStatic.length})`}
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -389,6 +424,94 @@ function NodePickerDialog(props: {
                 </section>
               )}
 
+              {renderCustom && (
+                <section className={styles.modalSection}>
+                  {activeCategoryCount > 1 && (
+                    <div className={styles.sectionHeader}>
+                      <span className={cx(styles.sectionDot, styles.dotCustom)} aria-hidden="true" />
+                      <span>{isZh ? "自定义分组" : "CUSTOM GROUPS"}</span>
+                      <span className={styles.sectionCount}>{filteredCustom.length}</span>
+                    </div>
+                  )}
+                  <div className={styles.cardGrid}>
+                    {filteredCustom.map((cg) => {
+                      const isSelected = selectedTag === cg.name;
+                      const usedAt = usedHopIndexByTag.get(cg.name);
+                      const isUsedElsewhere = usedAt !== undefined && !isSelected;
+                      const group = groupsByTag.get(cg.name);
+                      const leaf = resolveLeaf(cg.name, groupsByTag).leaf;
+                      const leafItem = group?.items.find((it) => it.tag === leaf);
+                      const leafDelay = leafItem?.urlTestDelay ?? 0;
+                      const leafTone = leafDelay > 0 ? urlTestDelayTone(leafDelay) : "";
+                      const count = group?.items.length ?? cg.nodes;
+
+                      return (
+                        <div
+                          key={cg.name}
+                          className={cx(
+                            styles.optionCard,
+                            styles.optionCardCustom,
+                            isSelected && styles.optionCardSelected,
+                            isUsedElsewhere && styles.optionCardUsed,
+                          )}
+                        >
+                          <button
+                            type="button"
+                            className={styles.optionCardMain}
+                            disabled={isUsedElsewhere}
+                            onClick={() => {
+                              onClose();
+                              if (!isSelected) {
+                                onSelect(cg.name);
+                              }
+                            }}
+                          >
+                            <div className={styles.cardTop}>
+                              <span className={cx(styles.optionIcon, styles.optionIconCustom)} aria-hidden="true">
+                                <Icon name="folder" size={15} />
+                              </span>
+                              <span className={styles.cardName}>{cg.name}</span>
+                              <Badge tone="neutral">
+                                {cg.type === "urltest" ? "URLTest" : "Selector"}
+                              </Badge>
+                              <span className={styles.cardTopEnd}>
+                                {isUsedElsewhere ? (
+                                  <span className={styles.usedBadge}>{`HOP ${usedAt + 1}`}</span>
+                                ) : isSelected ? (
+                                  <span className={styles.selectedPill}>
+                                    <Icon name="check" size={13} />
+                                    <span>{isZh ? "当前" : "Active"}</span>
+                                  </span>
+                                ) : null}
+                              </span>
+                            </div>
+
+                            {leaf && leaf !== cg.name && (
+                              <div className={styles.cardLeafRow}>
+                                <span className={styles.cardLeafText} title={leaf}>
+                                  {leaf}
+                                </span>
+                                {leafDelay > 0 && (
+                                  <span className={cx(styles.delayPill, leafTone && styles[leafTone])}>
+                                    {leafDelay}ms
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            <div className={styles.cardMetaRow}>
+                              <span className={styles.metaText}>
+                                {isZh ? `${count} 节点 · 自定义分组` : `${count} nodes · Custom`}
+                              </span>
+                            </div>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
               {renderStatic && (
                 <section className={styles.modalSection}>
                   {airports.length > 0 && (
@@ -503,16 +626,16 @@ function NodePickerDialog(props: {
                 {isZh ? "管理静态 IP" : "Manage Static IPs"}
               </Button>
             )}
-            {props.onOpenSubManager && (
+            {props.onOpenCreateGroup && (
               <Button
                 size="small"
                 onClick={() => {
                   onClose();
-                  props.onOpenSubManager?.();
+                  props.onOpenCreateGroup?.();
                 }}
               >
                 <Icon name="add" size={14} />
-                {isZh ? "管理订阅" : "Manage Subs"}
+                {isZh ? "新建分组 / 订阅" : "New Group / Sub"}
               </Button>
             )}
           </div>
@@ -595,7 +718,7 @@ function HopNodeCard(props: {
   hop: string;
   idx: number;
   total: number;
-  isStatic: boolean;
+  kind: "airport" | "custom" | "static";
   subLabel: string;
   subTitle: string;
   onSubClick?: () => void;
@@ -606,17 +729,38 @@ function HopNodeCard(props: {
   onMoveRight?: () => void;
   onRemove?: () => void;
 }) {
-  const { hop, idx, total, isStatic, subLabel, subTitle, disabled, isZh } = props;
+  const { hop, idx, total, kind, subLabel, subTitle, disabled, isZh } = props;
+  const isStatic = kind === "static";
+  const isCustom = kind === "custom";
+  const kindLabel = isStatic
+    ? isZh
+      ? "静态 IP"
+      : "STATIC IP"
+    : isCustom
+      ? isZh
+        ? "自定义"
+        : "CUSTOM"
+      : isZh
+        ? "机场"
+        : "AIRPORT";
 
   return (
-    <div className={cx(styles.hopNode, isStatic ? styles.hopNodeStatic : styles.hopNodeAirport)}>
+    <div
+      className={cx(
+        styles.hopNode,
+        isStatic ? styles.hopNodeStatic : isCustom ? styles.hopNodeCustom : styles.hopNodeAirport,
+      )}
+    >
       <div className={styles.hopTop}>
         <span className={styles.hopKind}>
           <span
-            className={cx(styles.hopKindDot, isStatic ? styles.dotStatic : styles.dotAirport)}
+            className={cx(
+              styles.hopKindDot,
+              isStatic ? styles.dotStatic : isCustom ? styles.dotCustom : styles.dotAirport,
+            )}
             aria-hidden="true"
           />
-          <span>{`HOP ${idx + 1} · ${isStatic ? (isZh ? "静态 IP" : "STATIC IP") : isZh ? "机场" : "AIRPORT"}`}</span>
+          <span>{`HOP ${idx + 1} · ${kindLabel}`}</span>
         </span>
         {total > 1 && (
           <div className={styles.hopActions}>
@@ -672,10 +816,13 @@ function HopNodeCard(props: {
         onClick={props.onOpenReplace}
       >
         <span
-          className={cx(styles.triggerIcon, isStatic ? styles.optionIconStatic : styles.optionIconAirport)}
+          className={cx(
+            styles.triggerIcon,
+            isStatic ? styles.optionIconStatic : isCustom ? styles.optionIconCustom : styles.optionIconAirport,
+          )}
           aria-hidden="true"
         >
-          <Icon name={isStatic ? "router" : "hub"} size={15} />
+          <Icon name={isStatic ? "router" : isCustom ? "folder" : "hub"} size={15} />
         </span>
         <span className={styles.triggerName}>{hop}</span>
         <span className={styles.triggerChevron} aria-hidden="true">
@@ -707,15 +854,16 @@ export function AirportPickerBox(props: {
   label: string;
   selectedAirport: string;
   airports: string[];
+  customGroups: CustomGroupInfo[];
   groupsByTag: Map<string, Group>;
   providersByName: Map<string, SubscriptionProvider>;
   resolveLeaf: ResolveLeafFn;
   onSelectAirport: (tag: string) => void;
   onLocateNode: (groupTag: string, nodeTag: string) => void;
-  onOpenSubManager?: () => void;
+  onOpenCreateGroup?: () => void;
   isZh: boolean;
 }) {
-  const { label, selectedAirport, airports, groupsByTag, providersByName, resolveLeaf, isZh } = props;
+  const { label, selectedAirport, airports, customGroups, groupsByTag, providersByName, resolveLeaf, isZh } = props;
   const [open, setOpen] = useState(false);
 
   const resolved = selectedAirport ? resolveLeaf(selectedAirport, groupsByTag) : { path: [], leaf: "" };
@@ -723,23 +871,30 @@ export function AirportPickerBox(props: {
   const leafGroup =
     resolved.path.length >= 2 ? resolved.path[resolved.path.length - 2] : selectedAirport;
   const emptyUsed = useMemo(() => new Map<string, number>(), []);
+  const isCustomSelected = customGroups.some((cg) => cg.name === selectedAirport);
 
   return (
-    <div className={cx(styles.hopNode, styles.hopNodeAirport)}>
+    <div className={cx(styles.hopNode, isCustomSelected ? styles.hopNodeCustom : styles.hopNodeAirport)}>
       <div className={styles.hopTop}>
         <span className={styles.hopKind}>
-          <span className={cx(styles.hopKindDot, styles.dotAirport)} aria-hidden="true" />
+          <span
+            className={cx(styles.hopKindDot, isCustomSelected ? styles.dotCustom : styles.dotAirport)}
+            aria-hidden="true"
+          />
           <span>{label}</span>
         </span>
       </div>
       <button
         type="button"
         className={styles.hopTrigger}
-        aria-label={isZh ? `海外出口机场：${selectedAirport}，点击更换` : `Overseas airport: ${selectedAirport}`}
+        aria-label={isZh ? `海外出口：${selectedAirport}，点击更换` : `Overseas exit: ${selectedAirport}`}
         onClick={() => setOpen(true)}
       >
-        <span className={cx(styles.triggerIcon, styles.optionIconAirport)} aria-hidden="true">
-          <Icon name="hub" size={15} />
+        <span
+          className={cx(styles.triggerIcon, isCustomSelected ? styles.optionIconCustom : styles.optionIconAirport)}
+          aria-hidden="true"
+        >
+          <Icon name={isCustomSelected ? "folder" : "hub"} size={15} />
         </span>
         <span className={styles.triggerName}>{selectedAirport || "--"}</span>
         <span className={styles.triggerChevron} aria-hidden="true">
@@ -758,10 +913,11 @@ export function AirportPickerBox(props: {
       )}
       {open && (
         <NodePickerDialog
-          title={isZh ? "选择海外出口机场" : "Select Overseas Airport"}
+          title={isZh ? "选择海外出口分组" : "Select Overseas Group"}
           selectedTag={selectedAirport}
           usedHopIndexByTag={emptyUsed}
           airports={airports}
+          customGroups={customGroups}
           staticNodes={[]}
           groupsByTag={groupsByTag}
           providersByName={providersByName}
@@ -770,7 +926,7 @@ export function AirportPickerBox(props: {
           isZh={isZh}
           onSelect={props.onSelectAirport}
           onClose={() => setOpen(false)}
-          onOpenSubManager={props.onOpenSubManager}
+          onOpenCreateGroup={props.onOpenCreateGroup}
         />
       )}
     </div>
@@ -780,6 +936,7 @@ export function AirportPickerBox(props: {
 export function ChainPipeline(props: {
   hops: string[];
   airports: string[];
+  customGroups: CustomGroupInfo[];
   staticNodes: StaticNodeInfo[];
   groupsByTag: Map<string, Group>;
   providersByName: Map<string, SubscriptionProvider>;
@@ -788,13 +945,14 @@ export function ChainPipeline(props: {
   onUpdateChain: (nextHops: string[]) => void;
   onLocateNode: (groupTag: string, nodeTag: string) => void;
   onOpenStaticManager?: () => void;
-  onOpenSubManager?: () => void;
+  onOpenCreateGroup?: () => void;
   resolveLeaf: ResolveLeafFn;
   isZh: boolean;
 }) {
   const {
     hops,
     airports,
+    customGroups,
     staticNodes,
     groupsByTag,
     providersByName,
@@ -809,6 +967,10 @@ export function ChainPipeline(props: {
     () => new Map(staticNodes.map((n) => [n.tag, n])),
     [staticNodes],
   );
+  const customGroupSet = useMemo(
+    () => new Set(customGroups.map((cg) => cg.name)),
+    [customGroups],
+  );
 
   const usedHopIndexByTag = useMemo(() => {
     const map = new Map<string, number>();
@@ -819,8 +981,9 @@ export function ChainPipeline(props: {
   const hasUnusedOption = useMemo(
     () =>
       airports.some((a) => !usedHopIndexByTag.has(a)) ||
+      customGroups.some((cg) => !usedHopIndexByTag.has(cg.name)) ||
       staticNodes.some((n) => !usedHopIndexByTag.has(n.tag)),
-    [airports, staticNodes, usedHopIndexByTag],
+    [airports, customGroups, staticNodes, usedHopIndexByTag],
   );
 
   const canInsert = hops.length < 3 && hasUnusedOption;
@@ -880,6 +1043,8 @@ export function ChainPipeline(props: {
       {hops.map((hop, idx) => {
         const staticNode = staticNodeMap.get(hop);
         const isStatic = Boolean(staticNode);
+        const isCustom = !isStatic && customGroupSet.has(hop);
+        const kind: "airport" | "custom" | "static" = isStatic ? "static" : isCustom ? "custom" : "airport";
         const resolved = !isStatic ? resolveLeaf(hop, groupsByTag) : null;
         const leaf = resolved?.leaf ?? "";
         const leafGroup =
@@ -902,7 +1067,7 @@ export function ChainPipeline(props: {
               hop={hop}
               idx={idx}
               total={hops.length}
-              isStatic={isStatic}
+              kind={kind}
               subLabel={subLabel}
               subTitle={subTitle}
               onSubClick={
@@ -938,6 +1103,7 @@ export function ChainPipeline(props: {
           pickerState={pickerState}
           usedHopIndexByTag={usedHopIndexByTag}
           airports={airports}
+          customGroups={customGroups}
           staticNodes={staticNodes}
           groupsByTag={groupsByTag}
           providersByName={providersByName}
@@ -952,7 +1118,7 @@ export function ChainPipeline(props: {
           }}
           onClose={() => setPickerState(null)}
           onOpenStaticManager={props.onOpenStaticManager}
-          onOpenSubManager={props.onOpenSubManager}
+          onOpenCreateGroup={props.onOpenCreateGroup}
         />
       )}
     </>

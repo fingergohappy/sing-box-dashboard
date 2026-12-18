@@ -34,6 +34,16 @@
   box-shadow: var(--glow-info);
 }
 
+.hop-node-custom {
+  background: linear-gradient(
+    180deg var(--in-oklab),
+    color-mix(in oklab, var(--good-soft) 84%, var(--card)),
+    color-mix(in oklab, var(--good-soft) 34%, var(--card))
+  );
+  border-color: color-mix(in oklab, var(--good) 44%, var(--border));
+  box-shadow: var(--glow-good);
+}
+
 .hop-node-static {
   background: linear-gradient(
     180deg var(--in-oklab),
@@ -71,6 +81,10 @@
 
 .dot-airport {
   background: var(--info);
+}
+
+.dot-custom {
+  background: var(--good);
 }
 
 .dot-static {
@@ -547,6 +561,10 @@ dialog.picker-dialog::backdrop {
   border-color: color-mix(in oklab, var(--info) 55%, var(--border));
 }
 
+.option-card-custom:hover:not(.option-card-used) {
+  border-color: color-mix(in oklab, var(--good) 55%, var(--border));
+}
+
 .option-card-static:hover:not(.option-card-used) {
   border-color: color-mix(in oklab, var(--accent) 55%, var(--border));
 }
@@ -606,6 +624,11 @@ dialog.picker-dialog::backdrop {
 .option-icon-airport {
   color: var(--info);
   background: var(--info-soft);
+}
+
+.option-icon-custom {
+  color: var(--good);
+  background: var(--good-soft);
 }
 
 .option-icon-static {
