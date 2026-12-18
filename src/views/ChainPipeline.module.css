@@ -808,6 +808,195 @@ dialog.picker-dialog::backdrop {
   opacity: 0.5;
 }
 
+.group-tabs-bar {
+  display: flex;
+  gap: var(--space-6);
+  align-items: center;
+  padding-bottom: var(--space-2);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.group-tab {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: var(--space-6);
+  align-items: center;
+  padding: var(--space-6) var(--space-12);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition: color var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.group-tab:hover {
+  color: var(--text);
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.group-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.group-tab-active {
+  font-weight: var(--weight-semibold);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: color-mix(in oklab, var(--accent) 55%, var(--border));
+}
+
+.group-tab-airport.group-tab-active {
+  color: var(--info);
+  background: var(--info-soft);
+  border-color: color-mix(in oklab, var(--info) 55%, var(--border));
+}
+
+.group-tab-custom.group-tab-active {
+  color: var(--good);
+  background: var(--good-soft);
+  border-color: color-mix(in oklab, var(--good) 55%, var(--border));
+}
+
+.group-tab-static.group-tab-active {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: color-mix(in oklab, var(--accent) 55%, var(--border));
+}
+
+.group-tab-label {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.group-tab-count {
+  composes: text-mono-caption from global;
+  padding: 0 var(--space-6);
+  color: var(--text-faint);
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+}
+
+.group-tab-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  background: var(--good);
+  border-radius: 50%;
+}
+
+.group-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-10);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-10) var(--space-14);
+  background: color-mix(in oklab, var(--bg) 70%, var(--card));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.group-banner-info {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.group-banner-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: center;
+  min-width: 0;
+}
+
+.group-banner-active-leaf {
+  composes: text-mono-caption from global;
+  display: inline-flex;
+  gap: var(--space-6);
+  align-items: center;
+  max-width: 100%;
+  padding: var(--space-2) var(--space-8);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  white-space: nowrap;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+}
+
+.group-banner-meta {
+  display: flex;
+  gap: var(--space-10);
+  align-items: center;
+}
+
+.banner-quota-track {
+  flex: 0 1 140px;
+  height: 4px;
+  overflow: hidden;
+  background: var(--border);
+  border-radius: var(--radius-pill);
+}
+
+.group-banner-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: var(--space-8);
+  align-items: center;
+}
+
+.toolbar-buttons {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  align-items: center;
+}
+
+.test-progress-track {
+  width: 100%;
+  height: 3px;
+  overflow: hidden;
+  background: var(--border);
+  border-radius: var(--radius-pill);
+}
+
+.test-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+  transition: width var(--transition-fast);
+}
+
+.card-testing {
+  border-color: var(--info);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--info) 35%, transparent);
+}
+
+.card-fresh {
+  border-color: var(--good);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--good) 40%, transparent);
+}
+
+.card-located {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 32%, transparent);
+}
+
 .modal-footer {
   display: flex;
   flex-wrap: wrap;

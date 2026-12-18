@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { proxyDisplayType, urlTestDelayTone } from "../api/format";
 import {
@@ -14,11 +14,26 @@ import { useApi } from "../app/context";
 import { showError } from "../app/errorStore";
 import { Icon } from "../components/Icon";
 import { Badge, Button, Dialog, IconButton, Spinner } from "../components/ui";
-import type { Group } from "../gen/daemon/started_service_pb";
+import type { Group, GroupItem } from "../gen/daemon/started_service_pb";
 import { cx } from "../lib/cx";
 import styles from "./ChainPipeline.module.css";
 
-type PickerTab = "all" | "airports" | "custom" | "static";
+interface PickerTabDef {
+  id: string;
+  label: string;
+  kind: "static" | "airport" | "custom";
+  count: number;
+}
+
+function LocateIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="7" stroke="currentColor" strokeWidth="2" />
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+      <path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
 
 type ResolveLeafFn = (
   startTag: string,
@@ -124,16 +139,221 @@ function NodePickerDialog(props: {
     onClose,
   } = props;
   const api = useApi();
+
+  const staticNodeMap = useMemo(
+    () => new Map(staticNodes.map((n) => [n.tag, n])),
+    [staticNodes],
+  );
+
+  const pickerTabs = useMemo<PickerTabDef[]>(() => {
+    const tabs: PickerTabDef[] = [];
+    if (!airportsOnly && staticNodes.length > 0) {
+      tabs.push({
+        id: "StaticIP",
+        label: isZh ? "静态 IP" : "Static IP",
+        kind: "static",
+        count: staticNodes.length,
+      });
+    }
+    for (const tag of airports) {
+      const grp = groupsByTag.get(tag);
+      const prov = providersByName.get(tag);
+      tabs.push({
+        id: tag,
+        label: tag,
+        kind: "airport",
+        count: grp?.items.length ?? prov?.nodes ?? 0,
+      });
+    }
+    for (const cg of customGroups) {
+      const grp = groupsByTag.get(cg.name);
+      tabs.push({
+        id: cg.name,
+        label: cg.name,
+        kind: "custom",
+        count: grp?.items.length ?? cg.nodes,
+      });
+    }
+    return tabs;
+  }, [airportsOnly, staticNodes.length, airports, customGroups, groupsByTag, providersByName, isZh]);
+
+  const initialTabId = useMemo(() => {
+    if (selectedTag) {
+      if (!airportsOnly && staticNodeMap.has(selectedTag)) {
+        return "StaticIP";
+      }
+      if (pickerTabs.some((t) => t.id === selectedTag)) {
+        return selectedTag;
+      }
+    }
+    return pickerTabs[0]?.id ?? "";
+  }, [selectedTag, airportsOnly, staticNodeMap, pickerTabs]);
+
+  const [activeTabId, setActiveTabId] = useState(initialTabId);
+  const resolvedTabId = pickerTabs.some((t) => t.id === activeTabId)
+    ? activeTabId
+    : pickerTabs[0]?.id ?? "";
+  const activeTabDef = pickerTabs.find((t) => t.id === resolvedTabId) ?? null;
+
   const [query, setQuery] = useState("");
-  const [tab, setTab] = useState<PickerTab>("all");
-  const [testingTags, setTestingTags] = useState<Set<string>>(() => new Set());
+  const [sortFastest, setSortFastest] = useState(false);
+  const [testingNodes, setTestingNodes] = useState<Set<string>>(() => new Set());
+  const [freshNodes, setFreshNodes] = useState<Set<string>>(() => new Set());
+  const [testProgress, setTestProgress] = useState<{ done: number; total: number } | null>(null);
+  const [locatedTag, setLocatedTag] = useState<string | null>(null);
+
+  const mountedRef = useRef(true);
+  const runTokenRef = useRef(0);
+  const latestSigsRef = useRef<Map<string, string>>(new Map());
+  const waitersRef = useRef<Map<string, Set<() => void>>>(new Map());
+  const nodeElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const locateTimerRef = useRef<number | null>(null);
+
+  const activeGroup = resolvedTabId ? groupsByTag.get(resolvedTabId) ?? null : null;
+  const activeProvider = activeTabDef?.kind === "airport" ? providersByName.get(resolvedTabId) : undefined;
+  const activeCustomMeta = activeTabDef?.kind === "custom"
+    ? customGroups.find((cg) => cg.name === resolvedTabId)
+    : undefined;
+
+  const cancelRunningTests = () => {
+    runTokenRef.current += 1;
+    for (const set of waitersRef.current.values()) {
+      for (const fn of set) {
+        fn();
+      }
+    }
+    waitersRef.current.clear();
+    setTestingNodes(new Set());
+    setTestProgress(null);
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const waiters = waitersRef.current;
+    return () => {
+      mountedRef.current = false;
+      runTokenRef.current += 1;
+      for (const set of waiters.values()) {
+        for (const fn of set) {
+          fn();
+        }
+      }
+      waiters.clear();
+      if (locateTimerRef.current !== null) {
+        window.clearTimeout(locateTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = latestSigsRef.current;
+    const items = activeGroup?.items ?? [];
+    for (const item of items) {
+      const nextSig = `${item.urlTestTime}:${item.urlTestDelay}`;
+      const prevSig = map.get(item.tag);
+      map.set(item.tag, nextSig);
+      if (prevSig !== undefined && prevSig !== nextSig) {
+        const set = waitersRef.current.get(item.tag);
+        if (set && set.size > 0) {
+          waitersRef.current.delete(item.tag);
+          for (const fn of set) {
+            fn();
+          }
+        }
+      }
+    }
+  }, [activeGroup?.items]);
+
+  const waitForNodeUpdate = (
+    tag: string,
+    baseline: string,
+    timeoutMs: number,
+    token: number,
+  ): Promise<void> =>
+    new Promise((resolve) => {
+      const started = Date.now();
+      let settled = false;
+      let minTimer: number | null = null;
+      let maxTimer: number | null = null;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (minTimer !== null) window.clearTimeout(minTimer);
+        if (maxTimer !== null) window.clearTimeout(maxTimer);
+        const set = waitersRef.current.get(tag);
+        if (set) {
+          set.delete(onChanged);
+          if (set.size === 0) {
+            waitersRef.current.delete(tag);
+          }
+        }
+        resolve();
+      };
+
+      const onChanged = () => {
+        if (runTokenRef.current !== token) {
+          finish();
+          return;
+        }
+        const elapsed = Date.now() - started;
+        const remaining = Math.max(0, 260 - elapsed);
+        if (remaining === 0) {
+          finish();
+        } else if (minTimer === null) {
+          minTimer = window.setTimeout(finish, remaining);
+        }
+      };
+
+      if (latestSigsRef.current.get(tag) !== baseline) {
+        onChanged();
+        return;
+      }
+
+      let set = waitersRef.current.get(tag);
+      if (!set) {
+        set = new Set();
+        waitersRef.current.set(tag, set);
+      }
+      set.add(onChanged);
+      maxTimer = window.setTimeout(finish, timeoutMs);
+    });
+
+  const markNodeFinished = (tag: string, token: number, updateProgress: boolean) => {
+    if (!mountedRef.current || runTokenRef.current !== token) {
+      return;
+    }
+    setTestingNodes((prev) => {
+      if (!prev.has(tag)) return prev;
+      const next = new Set(prev);
+      next.delete(tag);
+      return next;
+    });
+    if (updateProgress) {
+      setTestProgress((prev) => (prev ? { ...prev, done: Math.min(prev.total, prev.done + 1) } : null));
+    }
+    setFreshNodes((prev) => {
+      const next = new Set(prev);
+      next.add(tag);
+      return next;
+    });
+    window.setTimeout(() => {
+      if (!mountedRef.current) return;
+      setFreshNodes((prev) => {
+        if (!prev.has(tag)) return prev;
+        const next = new Set(prev);
+        next.delete(tag);
+        return next;
+      });
+    }, 750);
+  };
 
   const staticGroupItems = useMemo(() => {
-    const map = new Map<string, { delay: number; type: string }>();
+    const map = new Map<string, GroupItem>();
     const group = groupsByTag.get("StaticIP");
     if (group) {
       for (const item of group.items) {
-        map.set(item.tag, { delay: item.urlTestDelay, type: item.type });
+        map.set(item.tag, item);
       }
     }
     return map;
@@ -141,78 +361,202 @@ function NodePickerDialog(props: {
 
   const normalizedQuery = query.trim().toLowerCase();
 
-  const filteredAirports = useMemo(() => {
-    if (!normalizedQuery) {
-      return airports;
+  const displayedStaticNodes = useMemo(() => {
+    const filtered = normalizedQuery
+      ? staticNodes.filter((node) => {
+          const hay = `${node.tag} ${node.server ?? ""} ${node.type ?? ""}`.toLowerCase();
+          return hay.includes(normalizedQuery);
+        })
+      : staticNodes;
+    if (!sortFastest) {
+      return filtered;
     }
-    return airports.filter((tag) => {
-      if (tag.toLowerCase().includes(normalizedQuery)) {
-        return true;
+    return filtered
+      .map((node, idx) => ({ node, idx, delay: staticGroupItems.get(node.tag)?.urlTestDelay ?? 0 }))
+      .sort((a, b) => {
+        const da = a.delay > 0 ? a.delay : Number.POSITIVE_INFINITY;
+        const db = b.delay > 0 ? b.delay : Number.POSITIVE_INFINITY;
+        if (da !== db) return da - db;
+        return a.idx - b.idx;
+      })
+      .map((e) => e.node);
+  }, [staticNodes, normalizedQuery, sortFastest, staticGroupItems]);
+
+  const displayedGroupItems = useMemo(() => {
+    const raw = activeGroup?.items ?? [];
+    const filtered = normalizedQuery
+      ? raw.filter((item) => `${item.tag} ${item.type}`.toLowerCase().includes(normalizedQuery))
+      : raw;
+    if (!sortFastest) {
+      return filtered;
+    }
+    return filtered
+      .map((item, idx) => ({ item, idx }))
+      .sort((a, b) => {
+        const da = a.item.urlTestDelay > 0 ? a.item.urlTestDelay : Number.POSITIVE_INFINITY;
+        const db = b.item.urlTestDelay > 0 ? b.item.urlTestDelay : Number.POSITIVE_INFINITY;
+        if (da !== db) return da - db;
+        return a.idx - b.idx;
+      })
+      .map((e) => e.item);
+  }, [activeGroup?.items, normalizedQuery, sortFastest]);
+
+  const isStaticTab = activeTabDef?.kind === "static";
+  const isUrlTestGroup = !isStaticTab && activeGroup?.type.toLowerCase() === "urltest";
+  const isBatchTesting = testProgress !== null;
+
+  // Per-group locate target: strictly the active node of the currently viewed tab's group
+  const activeTabLocateTag = useMemo(() => {
+    if (isStaticTab) {
+      if (selectedTag && staticNodeMap.has(selectedTag)) {
+        return selectedTag;
       }
-      const leaf = resolveLeaf(tag, groupsByTag).leaf;
-      return leaf.toLowerCase().includes(normalizedQuery);
-    });
-  }, [airports, normalizedQuery, resolveLeaf, groupsByTag]);
-
-  const filteredCustom = useMemo(() => {
-    if (!normalizedQuery) {
-      return customGroups;
+      return groupsByTag.get("StaticIP")?.selected ?? "";
     }
-    return customGroups.filter((cg) => {
-      if (cg.name.toLowerCase().includes(normalizedQuery)) {
-        return true;
-      }
-      const leaf = resolveLeaf(cg.name, groupsByTag).leaf;
-      return leaf.toLowerCase().includes(normalizedQuery);
-    });
-  }, [customGroups, normalizedQuery, resolveLeaf, groupsByTag]);
+    return activeGroup?.selected ?? "";
+  }, [isStaticTab, selectedTag, staticNodeMap, groupsByTag, activeGroup]);
 
-  const filteredStatic = useMemo(() => {
-    if (airportsOnly) {
-      return [];
-    }
-    if (!normalizedQuery) {
-      return staticNodes;
-    }
-    return staticNodes.filter((node) => {
-      const hay = `${node.tag} ${node.server ?? ""} ${node.type ?? ""}`.toLowerCase();
-      return hay.includes(normalizedQuery);
-    });
-  }, [airportsOnly, staticNodes, normalizedQuery]);
-
-  const showStaticSection = !airportsOnly && staticNodes.length > 0;
-  const showCustomSection = customGroups.length > 0;
-  const activeCategoryCount =
-    (airports.length > 0 ? 1 : 0) + (showCustomSection ? 1 : 0) + (showStaticSection ? 1 : 0);
-  const showTabs = activeCategoryCount > 1;
-  const renderAirports = filteredAirports.length > 0 && (tab === "all" || tab === "airports");
-  const renderCustom = filteredCustom.length > 0 && (tab === "all" || tab === "custom");
-  const renderStatic = filteredStatic.length > 0 && (tab === "all" || tab === "static");
-  const isEmpty = !renderAirports && !renderCustom && !renderStatic;
-
-  const handleTestStatic = (tag: string) => {
-    if (testingTags.has(tag)) {
+  const handleLocateInTab = () => {
+    const targetTag = activeTabLocateTag;
+    if (!targetTag) {
       return;
     }
-    setTestingTags((prev) => {
+    if (query) {
+      setQuery("");
+    }
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const scrollAndPulse = () => {
+      const el = nodeElMapRef.current.get(targetTag);
+      if (el) {
+        el.scrollIntoView({
+          behavior: reducedMotion ? "auto" : "smooth",
+          block: "center",
+        });
+      }
+      setLocatedTag(targetTag);
+      if (locateTimerRef.current !== null) {
+        window.clearTimeout(locateTimerRef.current);
+      }
+      locateTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setLocatedTag(null);
+        }
+      }, 1800);
+    };
+    window.requestAnimationFrame(() => window.requestAnimationFrame(scrollAndPulse));
+  };
+
+  const handleSwitchTab = (tabId: string) => {
+    if (tabId === resolvedTabId) return;
+    cancelRunningTests();
+    setQuery("");
+    setLocatedTag(null);
+    nodeElMapRef.current.clear();
+    setActiveTabId(tabId);
+  };
+
+  const runTabUrlTest = () => {
+    if (isBatchTesting) {
+      cancelRunningTests();
+      return;
+    }
+
+    const targets = isStaticTab
+      ? displayedStaticNodes.map((n) => n.tag)
+      : displayedGroupItems.map((it) => it.tag);
+    if (targets.length === 0) {
+      return;
+    }
+
+    const token = ++runTokenRef.current;
+
+    if (isUrlTestGroup && activeGroup) {
+      const baselines = new Map<string, string>();
+      for (const tag of targets) {
+        baselines.set(tag, latestSigsRef.current.get(tag) ?? "");
+      }
+      setTestingNodes(new Set(targets));
+      setTestProgress({ done: 0, total: targets.length });
+      api.urlTest(activeGroup.tag).catch(showError);
+
+      void Promise.all(
+        targets.map(async (tag) => {
+          await waitForNodeUpdate(tag, baselines.get(tag) ?? "", 8500, token);
+          markNodeFinished(tag, token, true);
+        }),
+      ).then(() => {
+        if (!mountedRef.current || runTokenRef.current !== token) return;
+        setTestingNodes(new Set());
+        setTestProgress(null);
+      });
+      return;
+    }
+
+    const concurrency = targets.length <= 12 ? 1 : targets.length <= 35 ? 3 : 6;
+    let cursor = 0;
+    setTestingNodes(new Set());
+    setTestProgress({ done: 0, total: targets.length });
+
+    const worker = async () => {
+      while (runTokenRef.current === token) {
+        const idx = cursor++;
+        if (idx >= targets.length) return;
+        const tag = targets[idx];
+        const baseline = latestSigsRef.current.get(tag) ?? "";
+        if (mountedRef.current && runTokenRef.current === token) {
+          setTestingNodes((prev) => {
+            const next = new Set(prev);
+            next.add(tag);
+            return next;
+          });
+        }
+        api.urlTest(tag).catch(() => {
+          // timeout handled by waitForNodeUpdate
+        });
+        await waitForNodeUpdate(tag, baseline, isStaticTab ? 7000 : 5500, token);
+        markNodeFinished(tag, token, true);
+      }
+    };
+
+    void Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker())).then(() => {
+      if (!mountedRef.current || runTokenRef.current !== token) return;
+      setTestingNodes(new Set());
+      setTestProgress(null);
+    });
+  };
+
+  const handleTestSingle = (tag: string) => {
+    if (testingNodes.has(tag)) return;
+    if (isUrlTestGroup) {
+      runTabUrlTest();
+      return;
+    }
+    const token = runTokenRef.current;
+    const baseline = latestSigsRef.current.get(tag) ?? "";
+    setTestingNodes((prev) => {
       const next = new Set(prev);
       next.add(tag);
       return next;
     });
-    api
-      .urlTest(tag)
-      .catch(showError)
-      .finally(() => {
-        window.setTimeout(() => {
-          setTestingTags((prev) => {
-            if (!prev.has(tag)) return prev;
-            const next = new Set(prev);
-            next.delete(tag);
-            return next;
-          });
-        }, 450);
-      });
+    api.urlTest(tag).catch(showError);
+    void waitForNodeUpdate(tag, baseline, isStaticTab ? 7000 : 5500, token).then(() => {
+      markNodeFinished(tag, token, false);
+    });
   };
+
+  const groupUsedAt = !isStaticTab && resolvedTabId ? usedHopIndexByTag.get(resolvedTabId) : undefined;
+  const isGroupSelectedAsHop = !isStaticTab && selectedTag === resolvedTabId;
+  const isGroupUsedElsewhere = groupUsedAt !== undefined && !isGroupSelectedAsHop;
+
+  const activeGroupLeaf = !isStaticTab && resolvedTabId ? resolveLeaf(resolvedTabId, groupsByTag).leaf : "";
+  const activeGroupLeafItem = activeGroup?.items.find((it) => it.tag === activeGroupLeaf);
+  const activeGroupLeafDelay = activeGroupLeafItem?.urlTestDelay ?? 0;
+  const activeGroupLeafTone = activeGroupLeafDelay > 0 ? urlTestDelayTone(activeGroupLeafDelay) : "";
+  const subClock = formatSubClock(activeProvider?.updatedAt);
+  const subTraffic = formatTrafficSummary(activeProvider?.userinfo, isZh);
+  const quota = getTrafficUsage(activeProvider?.userinfo);
+
+  const isEmpty = isStaticTab ? displayedStaticNodes.length === 0 : displayedGroupItems.length === 0;
 
   return (
     <Dialog onClose={onClose} className={styles.pickerDialog}>
@@ -227,6 +571,138 @@ function NodePickerDialog(props: {
           {hops && pickerState && (
             <ChainPreviewBar hops={hops} pickerState={pickerState} isZh={isZh} />
           )}
+
+          {pickerTabs.length > 0 && (
+            <div
+              className={styles.groupTabsBar}
+              role="tablist"
+              aria-label={isZh ? "按分组浏览节点" : "Browse nodes by group"}
+            >
+              {pickerTabs.map((t) => {
+                const isActive = t.id === resolvedTabId;
+                const isSelectedInThisTab =
+                  t.kind === "static"
+                    ? Boolean(selectedTag && staticNodeMap.has(selectedTag))
+                    : selectedTag === t.id;
+                const tabUsedAt = t.kind !== "static" ? usedHopIndexByTag.get(t.id) : undefined;
+                const isTabUsedElsewhere = tabUsedAt !== undefined && !isSelectedInThisTab;
+
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={cx(
+                      styles.groupTab,
+                      isActive && styles.groupTabActive,
+                      t.kind === "static"
+                        ? styles.groupTabStatic
+                        : t.kind === "custom"
+                          ? styles.groupTabCustom
+                          : styles.groupTabAirport,
+                    )}
+                    onClick={() => handleSwitchTab(t.id)}
+                  >
+                    <Icon
+                      name={t.kind === "static" ? "router" : t.kind === "custom" ? "folder" : "hub"}
+                      size={14}
+                    />
+                    <span className={styles.groupTabLabel}>{t.label}</span>
+                    <span className={styles.groupTabCount}>{t.count}</span>
+                    {isSelectedInThisTab && (
+                      <span
+                        className={styles.groupTabDot}
+                        title={isZh ? "当前这一跳在此分组" : "Current hop is in this group"}
+                        aria-hidden="true"
+                      />
+                    )}
+                    {isTabUsedElsewhere && (
+                      <span className={styles.usedBadge}>{`HOP ${tabUsedAt + 1}`}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {!isStaticTab && activeTabDef && (
+            <div className={styles.groupBanner}>
+              <div className={styles.groupBannerInfo}>
+                <div className={styles.groupBannerTitleRow}>
+                  <span
+                    className={cx(
+                      styles.optionIcon,
+                      activeTabDef.kind === "custom" ? styles.optionIconCustom : styles.optionIconAirport,
+                    )}
+                    aria-hidden="true"
+                  >
+                    <Icon name={activeTabDef.kind === "custom" ? "folder" : "hub"} size={15} />
+                  </span>
+                  <span className={styles.cardName}>{activeTabDef.label}</span>
+                  <Badge tone="neutral">
+                    {activeGroup
+                      ? proxyDisplayType(activeGroup.type)
+                      : activeProvider?.type === "selector" || activeCustomMeta?.type === "selector"
+                        ? "Selector"
+                        : "URLTest"}
+                  </Badge>
+                  {activeGroupLeaf && activeGroupLeaf !== activeTabDef.label && (
+                    <span className={styles.groupBannerActiveLeaf} title={activeGroupLeaf}>
+                      <span>{activeGroupLeaf}</span>
+                      {activeGroupLeafDelay > 0 && (
+                        <span className={cx(styles.delayPill, activeGroupLeafTone && styles[activeGroupLeafTone])}>
+                          {activeGroupLeafDelay}ms
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </div>
+                {(subClock || subTraffic || quota) && (
+                  <div className={styles.groupBannerMeta}>
+                    <span className={styles.metaText}>
+                      {[
+                        subClock ? (isZh ? `更新 ${subClock}` : `upd ${subClock}`) : "",
+                        subTraffic ?? "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                    {quota && (
+                      <div className={styles.bannerQuotaTrack} aria-hidden="true">
+                        <span
+                          className={cx(styles.quotaFill, styles[quota.tone])}
+                          style={{ width: `${quota.percent}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className={styles.groupBannerActions}>
+                {isGroupUsedElsewhere ? (
+                  <span className={styles.usedBadge}>{`已用于 HOP ${groupUsedAt + 1}`}</span>
+                ) : isGroupSelectedAsHop ? (
+                  <span className={styles.selectedPill}>
+                    <Icon name="check" size={13} />
+                    <span>{isZh ? "当前此跳" : "Active Hop"}</span>
+                  </span>
+                ) : (
+                  <Button
+                    size="small"
+                    variant="primary"
+                    onClick={() => {
+                      onClose();
+                      onSelect(resolvedTabId);
+                    }}
+                  >
+                    {isZh ? `选择「${activeTabDef.label}」作为此跳` : `Use ${activeTabDef.label}`}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className={styles.modalToolbar}>
             <div className={styles.searchWrap}>
               <span className={styles.searchIcon} aria-hidden="true">
@@ -238,69 +714,90 @@ function NodePickerDialog(props: {
                 autoFocus
                 value={query}
                 placeholder={
-                  airportsOnly
+                  isStaticTab
                     ? isZh
-                      ? "搜索机场或当前节点..."
-                      : "Search airports or active node..."
+                      ? "在静态 IP 中搜索名称、地址或协议..."
+                      : "Search static IPs, hosts, or protocols..."
                     : isZh
-                      ? "搜索机场、静态 IP、地址或协议..."
-                      : "Search airports, static IPs, hosts, or protocols..."
+                      ? `在 ${activeTabDef?.label ?? ""} 中搜索节点...`
+                      : `Search nodes in ${activeTabDef?.label ?? ""}...`
                 }
-                aria-label={isZh ? "搜索节点" : "Search nodes"}
+                aria-label={isZh ? "搜索当前分组节点" : "Search nodes in current tab"}
                 onChange={(e) => setQuery(e.target.value)}
               />
             </div>
-            {showTabs && (
-              <div
-                className={styles.filterTabs}
-                role="tablist"
-                aria-label={isZh ? "节点类型筛选" : "Filter node type"}
+
+            <div className={styles.toolbarButtons}>
+              <Button
+                size="small"
+                disabled={!activeTabLocateTag}
+                title={
+                  activeTabLocateTag
+                    ? isZh
+                      ? `定位本组正在使用的节点：${activeTabLocateTag}`
+                      : `Locate active node in this group: ${activeTabLocateTag}`
+                    : isZh
+                      ? "本组暂无选中节点"
+                      : "No active node in this group"
+                }
+                onClick={handleLocateInTab}
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === "all"}
-                  className={cx(styles.filterTab, tab === "all" && styles.filterTabActive)}
-                  onClick={() => setTab("all")}
-                >
-                  {isZh ? "全部" : "All"}
-                </button>
-                {airports.length > 0 && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === "airports"}
-                    className={cx(styles.filterTab, tab === "airports" && styles.filterTabActive)}
-                    onClick={() => setTab("airports")}
-                  >
-                    {isZh ? `机场 (${filteredAirports.length})` : `Airports (${filteredAirports.length})`}
-                  </button>
-                )}
-                {showCustomSection && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === "custom"}
-                    className={cx(styles.filterTab, tab === "custom" && styles.filterTabActive)}
-                    onClick={() => setTab("custom")}
-                  >
-                    {isZh ? `自定义 (${filteredCustom.length})` : `Custom (${filteredCustom.length})`}
-                  </button>
-                )}
-                {showStaticSection && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === "static"}
-                    className={cx(styles.filterTab, tab === "static" && styles.filterTabActive)}
-                    onClick={() => setTab("static")}
-                  >
-                    {isZh ? `静态 IP (${filteredStatic.length})` : `Static (${filteredStatic.length})`}
-                  </button>
-                )}
-              </div>
-            )}
+                <LocateIcon />
+                {isZh ? "定位当前" : "Locate"}
+              </Button>
+              <Button
+                size="small"
+                variant={sortFastest ? "primary" : undefined}
+                title={
+                  sortFastest
+                    ? isZh
+                      ? "已按最快延迟排序（点击恢复默认）"
+                      : "Sorted by fastest (click for default)"
+                    : isZh
+                      ? "按最快延迟排序"
+                      : "Sort by fastest latency"
+                }
+                onClick={() => setSortFastest((v) => !v)}
+              >
+                <Icon name="swap_vert" size={14} />
+                {isZh ? (sortFastest ? "已按最快" : "按最快") : sortFastest ? "Fastest" : "Sort"}
+              </Button>
+              <Button
+                size="small"
+                variant={isBatchTesting ? "danger" : undefined}
+                title={
+                  isBatchTesting
+                    ? isZh
+                      ? "停止测速"
+                      : "Stop testing"
+                    : isZh
+                      ? "测试当前分组全部节点延迟"
+                      : "Test latency for all nodes in this group"
+                }
+                onClick={runTabUrlTest}
+              >
+                {isBatchTesting ? <Spinner /> : <Icon name="speed" size={14} />}
+                {isBatchTesting && testProgress
+                  ? isZh
+                    ? `停止 ${testProgress.done}/${testProgress.total}`
+                    : `Stop ${testProgress.done}/${testProgress.total}`
+                  : isZh
+                    ? "测速"
+                    : "Test"}
+              </Button>
+            </div>
           </div>
+
+          {testProgress && (
+            <div className={styles.testProgressTrack} aria-hidden="true">
+              <span
+                className={styles.testProgressFill}
+                style={{
+                  width: `${Math.round((testProgress.done / Math.max(1, testProgress.total)) * 100)}%`,
+                }}
+              />
+            </div>
+          )}
         </div>
 
         <div className={styles.modalBody}>
@@ -313,302 +810,222 @@ function NodePickerDialog(props: {
                 </Button>
               )}
             </div>
+          ) : isStaticTab ? (
+            <div className={styles.cardGrid}>
+              {displayedStaticNodes.map((node) => {
+                const isSelected = selectedTag === node.tag;
+                const usedAt = usedHopIndexByTag.get(node.tag);
+                const isUsedElsewhere = usedAt !== undefined && !isSelected;
+                const liveItem = staticGroupItems.get(node.tag);
+                const delay = liveItem?.urlTestDelay ?? 0;
+                const delayTone = delay > 0 ? urlTestDelayTone(delay) : "";
+                const isTesting = testingNodes.has(node.tag);
+                const isFresh = freshNodes.has(node.tag);
+                const isLocated = locatedTag === node.tag;
+                const endpoint = node.server
+                  ? `${node.server}${node.serverPort ? `:${node.serverPort}` : ""}`
+                  : "";
+
+                return (
+                  <div
+                    key={node.tag}
+                    ref={(el) => {
+                      if (el) nodeElMapRef.current.set(node.tag, el);
+                      else nodeElMapRef.current.delete(node.tag);
+                    }}
+                    className={cx(
+                      styles.optionCard,
+                      styles.optionCardStatic,
+                      isSelected && styles.optionCardSelected,
+                      isUsedElsewhere && styles.optionCardUsed,
+                      isTesting && styles.cardTesting,
+                      isFresh && styles.cardFresh,
+                      isLocated && styles.cardLocated,
+                    )}
+                  >
+                    <button
+                      type="button"
+                      className={styles.optionCardMain}
+                      disabled={isUsedElsewhere}
+                      onClick={() => {
+                        onClose();
+                        if (!isSelected) {
+                          onSelect(node.tag);
+                        }
+                      }}
+                    >
+                      <div className={styles.cardTop}>
+                        <span className={cx(styles.optionIcon, styles.optionIconStatic)} aria-hidden="true">
+                          <Icon name="router" size={15} />
+                        </span>
+                        <span className={styles.cardName}>{node.tag}</span>
+                        <Badge tone="neutral">{proxyDisplayType(node.type)}</Badge>
+                        <span className={styles.cardTopEnd}>
+                          {isUsedElsewhere ? (
+                            <span className={styles.usedBadge}>{`HOP ${usedAt + 1}`}</span>
+                          ) : isSelected ? (
+                            <span className={styles.selectedPill}>
+                              <Icon name="check" size={13} />
+                              <span>{isZh ? "当前" : "Active"}</span>
+                            </span>
+                          ) : null}
+                        </span>
+                      </div>
+
+                      {endpoint && (
+                        <div className={styles.cardEndpoint} title={endpoint}>
+                          {endpoint}
+                        </div>
+                      )}
+
+                      <div className={styles.cardMetaRow}>
+                        {isTesting ? (
+                          <span className={styles.metaText}>{isZh ? "测速中..." : "Testing..."}</span>
+                        ) : delay > 0 ? (
+                          <span className={cx(styles.delayPill, delayTone && styles[delayTone])}>
+                            {delay}ms
+                          </span>
+                        ) : (
+                          <span className={styles.metaText}>{isZh ? "未测速" : "Not tested"}</span>
+                        )}
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      className={styles.cardTestBtn}
+                      disabled={isTesting}
+                      title={isZh ? `立即测速：${node.tag}` : `Test latency for ${node.tag}`}
+                      aria-label={isZh ? `测速 ${node.tag}` : `Test ${node.tag}`}
+                      onClick={() => handleTestSingle(node.tag)}
+                    >
+                      {isTesting ? <Spinner /> : <Icon name="speed" size={14} />}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           ) : (
-            <>
-              {renderAirports && (
-                <section className={styles.modalSection}>
-                  {showStaticSection && (
-                    <div className={styles.sectionHeader}>
-                      <span className={cx(styles.sectionDot, styles.dotAirport)} aria-hidden="true" />
-                      <span>{isZh ? "机场订阅" : "AIRPORT SUBSCRIPTIONS"}</span>
-                      <span className={styles.sectionCount}>{filteredAirports.length}</span>
-                    </div>
-                  )}
-                  <div className={styles.cardGrid}>
-                    {filteredAirports.map((tag) => {
-                      const isSelected = selectedTag === tag;
-                      const usedAt = usedHopIndexByTag.get(tag);
-                      const isUsedElsewhere = usedAt !== undefined && !isSelected;
-                      const group = groupsByTag.get(tag);
-                      const provider = providersByName.get(tag);
-                      const leaf = resolveLeaf(tag, groupsByTag).leaf;
-                      const leafItem = group?.items.find((it) => it.tag === leaf);
-                      const leafDelay = leafItem?.urlTestDelay ?? 0;
-                      const leafTone = leafDelay > 0 ? urlTestDelayTone(leafDelay) : "";
-                      const count = group?.items.length ?? provider?.nodes ?? 0;
-                      const subClock = formatSubClock(provider?.updatedAt);
-                      const subTraffic = formatTrafficSummary(provider?.userinfo, isZh);
-                      const quota = getTrafficUsage(provider?.userinfo);
+            <div className={styles.cardGrid}>
+              {displayedGroupItems.map((item) => {
+                const isActiveMember = activeGroup?.selected === item.tag;
+                const delay = item.urlTestDelay;
+                const delayTone = delay > 0 ? urlTestDelayTone(delay) : "";
+                const isTesting = testingNodes.has(item.tag);
+                const isFresh = freshNodes.has(item.tag);
+                const isLocated = locatedTag === item.tag;
+                const canSelectMember = Boolean(activeGroup?.selectable);
+                const cardDisabled = !canSelectMember && isGroupUsedElsewhere;
 
-                      return (
-                        <div
-                          key={tag}
-                          className={cx(
-                            styles.optionCard,
-                            styles.optionCardAirport,
-                            isSelected && styles.optionCardSelected,
-                            isUsedElsewhere && styles.optionCardUsed,
+                return (
+                  <div
+                    key={item.tag}
+                    ref={(el) => {
+                      if (el) nodeElMapRef.current.set(item.tag, el);
+                      else nodeElMapRef.current.delete(item.tag);
+                    }}
+                    className={cx(
+                      styles.optionCard,
+                      activeTabDef?.kind === "custom" ? styles.optionCardCustom : styles.optionCardAirport,
+                      isActiveMember && styles.optionCardSelected,
+                      cardDisabled && styles.optionCardUsed,
+                      isTesting && styles.cardTesting,
+                      isFresh && styles.cardFresh,
+                      isLocated && styles.cardLocated,
+                    )}
+                  >
+                    <button
+                      type="button"
+                      className={styles.optionCardMain}
+                      disabled={cardDisabled}
+                      title={
+                        canSelectMember
+                          ? isGroupUsedElsewhere
+                            ? isZh
+                              ? `切换 ${resolvedTabId} 的节点为 ${item.tag}`
+                              : `Switch ${resolvedTabId} to ${item.tag}`
+                            : isZh
+                              ? `选择 ${item.tag} 并使用 ${resolvedTabId} 作为此跳`
+                              : `Select ${item.tag} and use ${resolvedTabId}`
+                          : isGroupUsedElsewhere
+                            ? isZh
+                              ? `${resolvedTabId} 已用于其他跳`
+                              : `${resolvedTabId} is used in another hop`
+                            : isZh
+                              ? `URLTest 自动选优，点击选择「${resolvedTabId}」作为此跳`
+                              : `URLTest auto-select, click to use ${resolvedTabId}`
+                      }
+                      onClick={() => {
+                        if (canSelectMember && activeGroup) {
+                          if (!isActiveMember) {
+                            api.selectOutbound(activeGroup.tag, item.tag).catch(showError);
+                          }
+                          if (!isGroupUsedElsewhere) {
+                            onClose();
+                            if (!isGroupSelectedAsHop) {
+                              onSelect(resolvedTabId);
+                            }
+                          }
+                          return;
+                        }
+                        if (!isGroupUsedElsewhere) {
+                          onClose();
+                          if (!isGroupSelectedAsHop) {
+                            onSelect(resolvedTabId);
+                          }
+                        }
+                      }}
+                    >
+                      <div className={styles.cardTop}>
+                        <span className={styles.cardName} title={item.tag}>
+                          {item.tag}
+                        </span>
+                        <span className={styles.cardTopEnd}>
+                          {isActiveMember && (
+                            <span className={styles.selectedPill}>
+                              <Icon name="check" size={13} />
+                              <span>{isZh ? "当前" : "Active"}</span>
+                            </span>
                           )}
-                        >
-                          <button
-                            type="button"
-                            className={styles.optionCardMain}
-                            disabled={isUsedElsewhere}
-                            onClick={() => {
-                              onClose();
-                              if (!isSelected) {
-                                onSelect(tag);
-                              }
-                            }}
-                          >
-                            <div className={styles.cardTop}>
-                              <span className={cx(styles.optionIcon, styles.optionIconAirport)} aria-hidden="true">
-                                <Icon name="hub" size={15} />
-                              </span>
-                              <span className={styles.cardName}>{tag}</span>
-                              {provider && (
-                                <Badge tone="neutral">
-                                  {provider.type === "selector" ? "Selector" : "URLTest"}
-                                </Badge>
-                              )}
-                              <span className={styles.cardTopEnd}>
-                                {isUsedElsewhere ? (
-                                  <span className={styles.usedBadge}>{`HOP ${usedAt + 1}`}</span>
-                                ) : isSelected ? (
-                                  <span className={styles.selectedPill}>
-                                    <Icon name="check" size={13} />
-                                    <span>{isZh ? "当前" : "Active"}</span>
-                                  </span>
-                                ) : null}
-                              </span>
-                            </div>
+                        </span>
+                      </div>
 
-                            {leaf && leaf !== tag && (
-                              <div className={styles.cardLeafRow}>
-                                <span className={styles.cardLeafText} title={leaf}>
-                                  {leaf}
-                                </span>
-                                {leafDelay > 0 && (
-                                  <span className={cx(styles.delayPill, leafTone && styles[leafTone])}>
-                                    {leafDelay}ms
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                      <div className={styles.cardMetaRow}>
+                        <Badge tone="neutral">{proxyDisplayType(item.type)}</Badge>
+                        {isTesting ? (
+                          <span className={styles.metaText}>{isZh ? "测速中..." : "Testing..."}</span>
+                        ) : delay > 0 ? (
+                          <span className={cx(styles.delayPill, delayTone && styles[delayTone])}>
+                            {delay}ms
+                          </span>
+                        ) : (
+                          <span className={styles.metaText}>{isZh ? "未测速" : "Not tested"}</span>
+                        )}
+                      </div>
+                    </button>
 
-                            <div className={styles.cardMetaRow}>
-                              <span className={styles.metaText}>
-                                {[
-                                  count > 0 ? (isZh ? `${count} 节点` : `${count} nodes`) : "",
-                                  subClock ? (isZh ? `更新 ${subClock}` : `upd ${subClock}`) : "",
-                                  subTraffic ?? "",
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ")}
-                              </span>
-                            </div>
-
-                            {quota && (
-                              <div className={styles.quotaTrack} aria-hidden="true">
-                                <span
-                                  className={cx(styles.quotaFill, styles[quota.tone])}
-                                  style={{ width: `${quota.percent}%` }}
-                                />
-                              </div>
-                            )}
-                          </button>
-                        </div>
-                      );
-                    })}
+                    <button
+                      type="button"
+                      className={styles.cardTestBtn}
+                      disabled={isTesting}
+                      title={
+                        isUrlTestGroup
+                          ? isZh
+                            ? `触发 ${resolvedTabId} 整组测速`
+                            : `Test ${resolvedTabId} group`
+                          : isZh
+                            ? `立即测速：${item.tag}`
+                            : `Test latency for ${item.tag}`
+                      }
+                      aria-label={isZh ? `测速 ${item.tag}` : `Test ${item.tag}`}
+                      onClick={() => handleTestSingle(item.tag)}
+                    >
+                      {isTesting ? <Spinner /> : <Icon name="speed" size={14} />}
+                    </button>
                   </div>
-                </section>
-              )}
-
-              {renderCustom && (
-                <section className={styles.modalSection}>
-                  {activeCategoryCount > 1 && (
-                    <div className={styles.sectionHeader}>
-                      <span className={cx(styles.sectionDot, styles.dotCustom)} aria-hidden="true" />
-                      <span>{isZh ? "自定义分组" : "CUSTOM GROUPS"}</span>
-                      <span className={styles.sectionCount}>{filteredCustom.length}</span>
-                    </div>
-                  )}
-                  <div className={styles.cardGrid}>
-                    {filteredCustom.map((cg) => {
-                      const isSelected = selectedTag === cg.name;
-                      const usedAt = usedHopIndexByTag.get(cg.name);
-                      const isUsedElsewhere = usedAt !== undefined && !isSelected;
-                      const group = groupsByTag.get(cg.name);
-                      const leaf = resolveLeaf(cg.name, groupsByTag).leaf;
-                      const leafItem = group?.items.find((it) => it.tag === leaf);
-                      const leafDelay = leafItem?.urlTestDelay ?? 0;
-                      const leafTone = leafDelay > 0 ? urlTestDelayTone(leafDelay) : "";
-                      const count = group?.items.length ?? cg.nodes;
-
-                      return (
-                        <div
-                          key={cg.name}
-                          className={cx(
-                            styles.optionCard,
-                            styles.optionCardCustom,
-                            isSelected && styles.optionCardSelected,
-                            isUsedElsewhere && styles.optionCardUsed,
-                          )}
-                        >
-                          <button
-                            type="button"
-                            className={styles.optionCardMain}
-                            disabled={isUsedElsewhere}
-                            onClick={() => {
-                              onClose();
-                              if (!isSelected) {
-                                onSelect(cg.name);
-                              }
-                            }}
-                          >
-                            <div className={styles.cardTop}>
-                              <span className={cx(styles.optionIcon, styles.optionIconCustom)} aria-hidden="true">
-                                <Icon name="folder" size={15} />
-                              </span>
-                              <span className={styles.cardName}>{cg.name}</span>
-                              <Badge tone="neutral">
-                                {cg.type === "urltest" ? "URLTest" : "Selector"}
-                              </Badge>
-                              <span className={styles.cardTopEnd}>
-                                {isUsedElsewhere ? (
-                                  <span className={styles.usedBadge}>{`HOP ${usedAt + 1}`}</span>
-                                ) : isSelected ? (
-                                  <span className={styles.selectedPill}>
-                                    <Icon name="check" size={13} />
-                                    <span>{isZh ? "当前" : "Active"}</span>
-                                  </span>
-                                ) : null}
-                              </span>
-                            </div>
-
-                            {leaf && leaf !== cg.name && (
-                              <div className={styles.cardLeafRow}>
-                                <span className={styles.cardLeafText} title={leaf}>
-                                  {leaf}
-                                </span>
-                                {leafDelay > 0 && (
-                                  <span className={cx(styles.delayPill, leafTone && styles[leafTone])}>
-                                    {leafDelay}ms
-                                  </span>
-                                )}
-                              </div>
-                            )}
-
-                            <div className={styles.cardMetaRow}>
-                              <span className={styles.metaText}>
-                                {isZh ? `${count} 节点 · 自定义分组` : `${count} nodes · Custom`}
-                              </span>
-                            </div>
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
-
-              {renderStatic && (
-                <section className={styles.modalSection}>
-                  {airports.length > 0 && (
-                    <div className={styles.sectionHeader}>
-                      <span className={cx(styles.sectionDot, styles.dotStatic)} aria-hidden="true" />
-                      <span>{isZh ? "静态 IP 落地池" : "STATIC IP POOL"}</span>
-                      <span className={styles.sectionCount}>{filteredStatic.length}</span>
-                    </div>
-                  )}
-                  <div className={styles.cardGrid}>
-                    {filteredStatic.map((node) => {
-                      const isSelected = selectedTag === node.tag;
-                      const usedAt = usedHopIndexByTag.get(node.tag);
-                      const isUsedElsewhere = usedAt !== undefined && !isSelected;
-                      const liveItem = staticGroupItems.get(node.tag);
-                      const delay = liveItem?.delay ?? 0;
-                      const delayTone = delay > 0 ? urlTestDelayTone(delay) : "";
-                      const isTesting = testingTags.has(node.tag);
-                      const endpoint = node.server
-                        ? `${node.server}${node.serverPort ? `:${node.serverPort}` : ""}`
-                        : "";
-
-                      return (
-                        <div
-                          key={node.tag}
-                          className={cx(
-                            styles.optionCard,
-                            styles.optionCardStatic,
-                            isSelected && styles.optionCardSelected,
-                            isUsedElsewhere && styles.optionCardUsed,
-                          )}
-                        >
-                          <button
-                            type="button"
-                            className={styles.optionCardMain}
-                            disabled={isUsedElsewhere}
-                            onClick={() => {
-                              onClose();
-                              if (!isSelected) {
-                                onSelect(node.tag);
-                              }
-                            }}
-                          >
-                            <div className={styles.cardTop}>
-                              <span className={cx(styles.optionIcon, styles.optionIconStatic)} aria-hidden="true">
-                                <Icon name="router" size={15} />
-                              </span>
-                              <span className={styles.cardName}>{node.tag}</span>
-                              <Badge tone="neutral">{proxyDisplayType(node.type)}</Badge>
-                              <span className={styles.cardTopEnd}>
-                                {isUsedElsewhere ? (
-                                  <span className={styles.usedBadge}>{`HOP ${usedAt + 1}`}</span>
-                                ) : isSelected ? (
-                                  <span className={styles.selectedPill}>
-                                    <Icon name="check" size={13} />
-                                    <span>{isZh ? "当前" : "Active"}</span>
-                                  </span>
-                                ) : null}
-                              </span>
-                            </div>
-
-                            {endpoint && (
-                              <div className={styles.cardEndpoint} title={endpoint}>
-                                {endpoint}
-                              </div>
-                            )}
-
-                            <div className={styles.cardMetaRow}>
-                              {delay > 0 ? (
-                                <span className={cx(styles.delayPill, delayTone && styles[delayTone])}>
-                                  {delay}ms
-                                </span>
-                              ) : (
-                                <span className={styles.metaText}>
-                                  {isZh ? "未测速" : "Not tested"}
-                                </span>
-                              )}
-                            </div>
-                          </button>
-
-                          <button
-                            type="button"
-                            className={styles.cardTestBtn}
-                            disabled={isTesting}
-                            title={isZh ? `立即测速：${node.tag}` : `Test latency for ${node.tag}`}
-                            aria-label={isZh ? `测速 ${node.tag}` : `Test ${node.tag}`}
-                            onClick={() => handleTestStatic(node.tag)}
-                          >
-                            {isTesting ? <Spinner /> : <Icon name="speed" size={14} />}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
-            </>
+                );
+              })}
+            </div>
           )}
         </div>
 
@@ -640,7 +1057,7 @@ function NodePickerDialog(props: {
             )}
           </div>
           <Button size="small" onClick={onClose}>
-            {isZh ? "取消" : "Cancel"}
+            {isZh ? "关闭" : "Close"}
           </Button>
         </div>
       </div>

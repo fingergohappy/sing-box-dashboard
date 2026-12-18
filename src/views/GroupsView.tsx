@@ -1202,36 +1202,6 @@ export function GroupsView(props: { server: Server }) {
     }));
   };
 
-  const handleLocateCurrentActive = () => {
-    if (normalizedMode === "global") {
-      const lastHop = activeChainHops[activeChainHops.length - 1] || aiSelected;
-      if (lastHop) {
-        const isStatic = chainState?.options.staticNodes.some((n) => n.tag === lastHop);
-        if (isStatic && groupsByTag.has("StaticIP")) {
-          triggerLocate("StaticIP", lastHop);
-          return;
-        }
-        const resolved = resolveLeaf(lastHop, groupsByTag);
-        if (resolved.path.length >= 2) {
-          triggerLocate(resolved.path[resolved.path.length - 2], resolved.leaf);
-          return;
-        }
-      }
-    } else if (normalizedMode === "rule") {
-      const resolved = resolveLeaf("Proxy", groupsByTag);
-      if (resolved.path.length >= 2) {
-        triggerLocate(resolved.path[resolved.path.length - 2], resolved.leaf);
-        return;
-      }
-    }
-    const first = groups.data.groups.find(
-      (g) => g.tag !== "AI" && g.tag !== "Proxy" && Boolean(g.selected),
-    );
-    if (first?.selected) {
-      triggerLocate(first.tag, first.selected);
-    }
-  };
-
   const staticServersByTag = useMemo(() => {
     const map: Record<string, string> = {};
     for (const node of chainState?.options.staticNodes ?? []) {
@@ -1315,14 +1285,6 @@ export function GroupsView(props: { server: Server }) {
         actions={
           groups.data.groups.length > 0 ? (
             <div className={styles.headerActions}>
-              <Button
-                size="small"
-                title={isZh ? "切到当前分组并高亮定位正在使用的节点" : "Locate currently active node"}
-                onClick={handleLocateCurrentActive}
-              >
-                <LocateIcon />
-                {isZh ? "定位当前" : "Locate"}
-              </Button>
               {(chainState !== null || groupsByTag.has("StaticIP")) && (
                 <Button
                   size="small"
@@ -2028,6 +1990,27 @@ function GroupPanel(props: {
               {isZh ? "更新订阅" : "Update"}
             </Button>
           )}
+          <Button
+            size="small"
+            disabled={!selected}
+            title={
+              selected
+                ? isZh
+                  ? `定位当前分组正在使用的节点：${selected}`
+                  : `Locate active node in ${group.tag}: ${selected}`
+                : isZh
+                  ? "当前分组暂无选中节点"
+                  : "No active node in this group"
+            }
+            onClick={() => {
+              if (selected) {
+                locateNode(selected);
+              }
+            }}
+          >
+            <LocateIcon />
+            {isZh ? "定位当前" : "Locate"}
+          </Button>
           <Button
             size="small"
             variant={props.sortByDelay ? "primary" : undefined}
