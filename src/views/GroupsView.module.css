@@ -10,12 +10,17 @@
   container-type: inline-size;
   overflow: hidden;
   background:
-    linear-gradient(
-      135deg var(--in-oklab),
-      color-mix(in oklab, var(--good) 7%, var(--card)),
-      var(--card) 52%,
-      color-mix(in oklab, var(--info) 6%, var(--card))
-    );
+    radial-gradient(
+      640px 260px at 0% 0%,
+      color-mix(in oklab, var(--accent) 16%, transparent),
+      transparent 65%
+    ),
+    radial-gradient(
+      540px 240px at 100% 0%,
+      color-mix(in oklab, var(--good) 12%, transparent),
+      transparent 68%
+    ),
+    var(--card);
   border: 1px solid color-mix(in oklab, var(--border-strong) 75%, transparent);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-hero);
@@ -178,7 +183,7 @@
 }
 
 .flow-connector-active {
-  color: color-mix(in oklab, var(--good) 75%, var(--info));
+  color: color-mix(in oklab, var(--accent) 75%, var(--info));
 }
 
 .flow-line {
@@ -249,10 +254,11 @@
 .flow-box-landing {
   background: linear-gradient(
     180deg var(--in-oklab),
-    color-mix(in oklab, var(--accent-soft) 85%, var(--card)),
-    color-mix(in oklab, var(--accent-soft) 35%, var(--card))
+    color-mix(in oklab, var(--accent-soft) 92%, var(--card)),
+    color-mix(in oklab, var(--accent-soft) 38%, var(--card))
   );
-  border-color: color-mix(in oklab, var(--border-strong) 85%, transparent);
+  border-color: color-mix(in oklab, var(--accent) 46%, var(--border));
+  box-shadow: var(--glow-accent);
 }
 
 .flow-box-exit {

@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
     <meta name="color-scheme" content="light dark" />
     <!-- iOS 26 Safari ignores theme-color and samples #statusbar-tint instead. -->
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f0f0f0" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#181818" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ebeff8" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#070a12" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="sing-box" />
@@ -14,12 +14,16 @@
     <script>
       // iOS Safari samples the canvas color for its chrome before first paint.
       (function () {
-        var dark = false;
+        var dark = true;
         try {
           var stored = localStorage.getItem("sing-box-dashboard.theme");
-          dark =
-            stored === "dark" ||
-            (stored !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+          if (stored === "light") {
+            dark = false;
+          } else if (stored === "auto") {
+            dark = matchMedia("(prefers-color-scheme: dark)").matches;
+          } else {
+            dark = true;
+          }
         } catch (e) {}
         document.documentElement.dataset.theme = dark ? "dark" : "light";
       })();
