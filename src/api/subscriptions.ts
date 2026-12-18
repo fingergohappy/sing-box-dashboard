@@ -43,6 +43,8 @@ export interface EgressInfo {
 export interface DnsSettings {
   ok: boolean;
   fakeipEnabled: boolean;
+  leakShield?: boolean;
+  aiDnsEnabled?: boolean;
   fakeipRange: string;
   fakeipTtl: number;
   directDns: string;

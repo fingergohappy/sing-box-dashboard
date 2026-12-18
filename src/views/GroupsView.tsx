@@ -146,6 +146,17 @@ const DNS_PRESETS = [
   { id: "ali2-cf", zh: "阿里备用 + CF", en: "AliDNS Alt + CF", directDns: "223.6.6.6", remoteDns: "1.1.1.1" },
 ] as const;
 
+const DIRECT_DNS_OPTIONS = [
+  { value: "223.5.5.5", zh: "阿里 DNS (223.5.5.5)", en: "AliDNS (223.5.5.5)" },
+  { value: "119.29.29.29", zh: "腾讯 DNSPod (119.29.29.29)", en: "DNSPod (119.29.29.29)" },
+  { value: "223.6.6.6", zh: "阿里备用 (223.6.6.6)", en: "AliDNS Alt (223.6.6.6)" },
+] as const;
+
+const REMOTE_DNS_OPTIONS = [
+  { value: "1.1.1.1", zh: "Cloudflare DoH (1.1.1.1)", en: "Cloudflare DoH (1.1.1.1)" },
+  { value: "8.8.8.8", zh: "Google DoH (8.8.8.8)", en: "Google DoH (8.8.8.8)" },
+] as const;
+
 function matchDnsPreset(settings: DnsSettings): string {
   const found = DNS_PRESETS.find(
     (p) => p.directDns === settings.directDns && p.remoteDns === settings.remoteDns,
@@ -436,46 +447,130 @@ function EgressControlCard(props: {
                 <Icon name="dns" size={14} />
                 <span>DNS</span>
               </span>
-              <AdaptiveSegmented
-                options={[
-                  { value: "fakeip", label: isZh ? "FakeIP 极速" : "FakeIP Fast" },
-                  { value: "realip", label: isZh ? "真实 IP 兼容" : "Real-IP Compat" },
-                ]}
-                value={props.dnsSettings.fakeipEnabled ? "fakeip" : "realip"}
-                onChange={(val) => {
-                  if (props.dnsSaving) return;
-                  const nextFakeip = val === "fakeip";
-                  if (nextFakeip !== props.dnsSettings?.fakeipEnabled) {
-                    props.onApplyDns({ fakeipEnabled: nextFakeip });
-                  }
-                }}
-              />
-              <select
-                className={styles.hopSelect}
-                aria-label={isZh ? "选择 DNS 预设线路" : "Select DNS preset"}
-                disabled={props.dnsSaving}
-                value={matchDnsPreset(props.dnsSettings)}
-                onChange={(e) => {
-                  const preset = DNS_PRESETS.find((p) => p.id === e.target.value);
-                  if (preset) {
-                    props.onApplyDns({
-                      directDns: preset.directDns,
-                      remoteDns: preset.remoteDns,
-                    });
-                  }
-                }}
-              >
-                {DNS_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {isZh ? preset.zh : preset.en}
-                  </option>
-                ))}
-                {matchDnsPreset(props.dnsSettings) === "custom" && (
-                  <option value="custom">
-                    {`${props.dnsSettings.directDns} + ${props.dnsSettings.remoteDns}`}
-                  </option>
-                )}
-              </select>
+              {normalized !== "direct" && (
+                <AdaptiveSegmented
+                  options={[
+                    { value: "fakeip", label: isZh ? "FakeIP 隐身" : "FakeIP Stealth" },
+                    { value: "realip", label: isZh ? "真实 IP 兼容" : "Real-IP Compat" },
+                  ]}
+                  value={props.dnsSettings.fakeipEnabled ? "fakeip" : "realip"}
+                  onChange={(val) => {
+                    if (props.dnsSaving) return;
+                    const nextFakeip = val === "fakeip";
+                    if (nextFakeip !== props.dnsSettings?.fakeipEnabled) {
+                      props.onApplyDns({ fakeipEnabled: nextFakeip });
+                    }
+                  }}
+                />
+              )}
+              {normalized === "direct" ? (
+                <select
+                  className={styles.hopSelect}
+                  aria-label={isZh ? "选择直连 DNS" : "Select direct DNS"}
+                  disabled={props.dnsSaving}
+                  value={props.dnsSettings.directDns}
+                  onChange={(e) => props.onApplyDns({ directDns: e.target.value })}
+                >
+                  {DIRECT_DNS_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {isZh ? `直连：${opt.zh}` : `Direct: ${opt.en}`}
+                    </option>
+                  ))}
+                  {!DIRECT_DNS_OPTIONS.some((o) => o.value === props.dnsSettings?.directDns) && (
+                    <option value={props.dnsSettings.directDns}>
+                      {isZh ? `直连：${props.dnsSettings.directDns}` : `Direct: ${props.dnsSettings.directDns}`}
+                    </option>
+                  )}
+                </select>
+              ) : normalized === "global" ? (
+                props.dnsSettings.fakeipEnabled ? (
+                  <Badge tone="good">
+                    {props.dnsSettings.leakShield
+                      ? isZh
+                        ? "零泄露 · 远端落地解析"
+                        : "Zero-Leak · Remote Exit DNS"
+                      : isZh
+                        ? "FakeIP 秒连"
+                        : "FakeIP Fast"}
+                  </Badge>
+                ) : (
+                  <select
+                    className={styles.hopSelect}
+                    aria-label={isZh ? "选择全局国外 DoH" : "Select global remote DoH"}
+                    disabled={props.dnsSaving}
+                    value={props.dnsSettings.remoteDns}
+                    onChange={(e) => props.onApplyDns({ remoteDns: e.target.value })}
+                  >
+                    {REMOTE_DNS_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {isZh ? opt.zh : opt.en}
+                      </option>
+                    ))}
+                    {!REMOTE_DNS_OPTIONS.some((o) => o.value === props.dnsSettings?.remoteDns) && (
+                      <option value={props.dnsSettings.remoteDns}>
+                        {`DoH (${props.dnsSettings.remoteDns})`}
+                      </option>
+                    )}
+                  </select>
+                )
+              ) : props.dnsSettings.fakeipEnabled ? (
+                <>
+                  <select
+                    className={styles.hopSelect}
+                    aria-label={isZh ? "选择国内直连 DNS" : "Select CN direct DNS"}
+                    disabled={props.dnsSaving}
+                    value={props.dnsSettings.directDns}
+                    onChange={(e) => props.onApplyDns({ directDns: e.target.value })}
+                  >
+                    {DIRECT_DNS_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {isZh ? `国内：${opt.zh}` : `CN: ${opt.en}`}
+                      </option>
+                    ))}
+                    {!DIRECT_DNS_OPTIONS.some((o) => o.value === props.dnsSettings?.directDns) && (
+                      <option value={props.dnsSettings.directDns}>
+                        {isZh ? `国内：${props.dnsSettings.directDns}` : `CN: ${props.dnsSettings.directDns}`}
+                      </option>
+                    )}
+                  </select>
+                  <Badge tone="good">
+                    {props.dnsSettings.leakShield
+                      ? isZh
+                        ? "海外/AI 隐身"
+                        : "Overseas/AI Stealth"
+                      : isZh
+                        ? "海外 FakeIP"
+                        : "Overseas FakeIP"}
+                  </Badge>
+                </>
+              ) : (
+                <select
+                  className={styles.hopSelect}
+                  aria-label={isZh ? "选择 DNS 预设线路" : "Select DNS preset"}
+                  disabled={props.dnsSaving}
+                  value={matchDnsPreset(props.dnsSettings)}
+                  onChange={(e) => {
+                    const preset = DNS_PRESETS.find((p) => p.id === e.target.value);
+                    if (preset) {
+                      props.onApplyDns({
+                        directDns: preset.directDns,
+                        remoteDns: preset.remoteDns,
+                      });
+                    }
+                  }}
+                >
+                  {DNS_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {isZh ? preset.zh : preset.en}
+                    </option>
+                  ))}
+                  {matchDnsPreset(props.dnsSettings) === "custom" && (
+                    <option value="custom">
+                      {`${props.dnsSettings.directDns} + ${props.dnsSettings.remoteDns}`}
+                    </option>
+                  )}
+                </select>
+              )}
               {props.dnsSaving ? (
                 <span className={styles.dnsSaving}>
                   <Spinner />
@@ -491,31 +586,23 @@ function EgressControlCard(props: {
             <div className={styles.dnsCaption}>
               {normalized === "direct"
                 ? isZh
-                  ? `当前直连：${props.dnsSettings.directDns}（已自动绕过 FakeIP）`
-                  : `Direct: ${props.dnsSettings.directDns} (FakeIP bypassed)`
-                : normalized === "rule"
-                  ? isZh
-                    ? `国内 ${props.dnsSettings.directDns} · 海外 ${
-                        props.dnsSettings.fakeipEnabled
-                          ? "FakeIP 秒连"
-                          : `DoH ${props.dnsSettings.remoteDns}`
-                      }`
-                    : `CN ${props.dnsSettings.directDns} · Overseas ${
-                        props.dnsSettings.fakeipEnabled
-                          ? "FakeIP"
-                          : `DoH ${props.dnsSettings.remoteDns}`
-                      }`
-                  : isZh
-                    ? `全局解析：${
-                        props.dnsSettings.fakeipEnabled
-                          ? `FakeIP 秒连 (${props.dnsSettings.fakeipRange})`
-                          : `DoH ${props.dnsSettings.remoteDns}`
-                      }`
-                    : `Global DNS: ${
-                        props.dnsSettings.fakeipEnabled
-                          ? `FakeIP (${props.dnsSettings.fakeipRange})`
-                          : `DoH ${props.dnsSettings.remoteDns}`
-                      }`}
+                  ? `直连解析：${props.dnsSettings.directDns}（已自动绕过 FakeIP 与代理 DNS）`
+                  : `Direct DNS: ${props.dnsSettings.directDns} (FakeIP & proxy DNS bypassed)`
+                : normalized === "global"
+                  ? props.dnsSettings.fakeipEnabled
+                    ? isZh
+                      ? `全局 DNS 已隐身：本机仅回 FakeIP (${props.dnsSettings.fakeipRange}) 并拦截 HTTPS/AAAA 泄露，域名由落地节点远端解析（${props.dnsSettings.directDns} 仅后台静默解析机场节点）`
+                      : `Global stealth: local FakeIP (${props.dnsSettings.fakeipRange}) + HTTPS/AAAA blocked, domains resolved on remote exit (${props.dnsSettings.directDns} only bootstraps airport hosts)`
+                    : isZh
+                      ? `全局真实 IP：DoH ${props.dnsSettings.remoteDns} 经 ${isChainEnabled ? selectedLanding : directAirportTag} 出口解析（与落地同区域）`
+                      : `Global Real-IP: DoH ${props.dnsSettings.remoteDns} via ${isChainEnabled ? selectedLanding : directAirportTag} exit`
+                  : props.dnsSettings.fakeipEnabled
+                    ? isZh
+                      ? `国内直连 ${props.dnsSettings.directDns} · 海外/AI 已隐身（FakeIP + 拦截 HTTPS/AAAA，由出口节点远端解析）`
+                      : `CN Direct ${props.dnsSettings.directDns} · Overseas/AI Stealth (FakeIP + HTTPS/AAAA blocked, resolved on exit)`
+                    : isZh
+                      ? `国内直连 ${props.dnsSettings.directDns} · 海外 DoH ${props.dnsSettings.remoteDns}（AI 域名经落地解析）`
+                      : `CN Direct ${props.dnsSettings.directDns} · Overseas DoH ${props.dnsSettings.remoteDns} (AI via landing)`}
             </div>
           </div>
         )}
