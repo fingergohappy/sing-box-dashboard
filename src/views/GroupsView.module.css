@@ -309,6 +309,33 @@
   white-space: nowrap;
 }
 
+.hop-sub-btn {
+  composes: text-mono-caption from global;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  transition: color var(--transition-fast);
+}
+
+.hop-sub-btn:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.hop-sub-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
 .hop-select {
   max-width: 100%;
   padding: var(--space-4) var(--space-24) var(--space-4) var(--space-8);
@@ -639,15 +666,29 @@
 
 .selected-node {
   composes: text-mono-caption from global;
+  position: relative;
+  z-index: var(--z-sticky-header);
   display: inline-flex;
   gap: var(--space-6);
   align-items: center;
-  max-width: 210px;
+  max-width: 220px;
   padding: var(--space-2) var(--space-10);
   color: var(--accent-strong);
+  cursor: pointer;
   background: var(--accent-soft);
-  border: 1px solid color-mix(in oklab, var(--accent) 18%, transparent);
+  border: 1px solid color-mix(in oklab, var(--accent) 22%, transparent);
   border-radius: var(--radius-pill);
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.selected-node:hover {
+  background: color-mix(in oklab, var(--accent-soft) 100%, var(--card));
+  border-color: var(--accent);
+}
+
+.selected-node:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .selected-node-text {
@@ -793,6 +834,24 @@
   box-shadow: var(--glow-good);
 }
 
+.group-item-located {
+  border-color: var(--good);
+  box-shadow:
+    0 0 0 2px color-mix(in oklab, var(--accent) 55%, transparent),
+    var(--glow-good);
+}
+
+@keyframes locate-beacon {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+
+  45% {
+    transform: scale(1.03);
+  }
+}
+
 @keyframes node-scan {
   from {
     transform: translateX(-100%);
@@ -854,6 +913,10 @@
 
   .dot-testing {
     animation: dot-pulse 0.9s ease-in-out infinite;
+  }
+
+  .group-item-located {
+    animation: locate-beacon 0.65s cubic-bezier(0.22, 1, 0.36, 1) 2;
   }
 }
 
@@ -1025,8 +1088,10 @@
 
 .header-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-8);
   align-items: center;
+  justify-content: flex-end;
 }
 
 .sub-dialog {

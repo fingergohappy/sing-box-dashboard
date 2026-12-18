@@ -64,6 +64,42 @@ import styles from "./GroupsView.module.css";
 import { cx } from "../lib/cx";
 
 const LAST_CHAINED_KEY = "lastChainedOutbound";
+const SORT_BY_DELAY_KEY = "groupsSortByDelay";
+
+function LocateIcon() {
+  return (
+    <svg
+      className="icon"
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="7" />
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+      <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+    </svg>
+  );
+}
+
+function sortItemsByDelay(items: GroupItem[]): GroupItem[] {
+  return items
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const da = a.item.urlTestDelay > 0 ? a.item.urlTestDelay : Number.POSITIVE_INFINITY;
+      const db = b.item.urlTestDelay > 0 ? b.item.urlTestDelay : Number.POSITIVE_INFINITY;
+      if (da !== db) {
+        return da - db;
+      }
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.item);
+}
 
 function resolveLeaf(startTag: string, groupsByTag: Map<string, Group>): { path: string[]; leaf: string } {
   const path: string[] = [];
@@ -216,6 +252,7 @@ function EgressControlCard(props: {
   leakResult: DnsLeakResult | null;
   leakLoading: boolean;
   onCheckLeak: () => void;
+  onLocateNode: (groupTag: string, nodeTag: string) => void;
   isZh: boolean;
 }) {
   const { groupsByTag, detours, isZh } = props;
@@ -226,12 +263,20 @@ function EgressControlCard(props: {
   const airportOptions = proxyGroup?.items ?? [];
   const chainedOptions = (aiGroup?.items ?? []).filter((item) => Boolean(detours[item.tag]?.detour));
   const selectedAirport = proxyGroup?.selected || airportOptions[0]?.tag || "";
-  const airportLeaf = selectedAirport ? resolveLeaf(selectedAirport, groupsByTag).leaf : "";
+  const airportResolved = selectedAirport ? resolveLeaf(selectedAirport, groupsByTag) : { path: [], leaf: "" };
+  const airportLeaf = airportResolved.leaf;
+  const airportLeafGroup =
+    airportResolved.path.length >= 2 ? airportResolved.path[airportResolved.path.length - 2] : selectedAirport;
   const isChainEnabled = aiGroup !== undefined && Boolean(detours[aiGroup.selected]?.detour);
   const selectedLanding = isChainEnabled ? aiGroup.selected : "";
   const landingServer = selectedLanding ? detours[selectedLanding]?.server : undefined;
   const directAirportTag = !isChainEnabled && aiGroup ? aiGroup.selected : selectedAirport;
-  const directAirportLeaf = directAirportTag ? resolveLeaf(directAirportTag, groupsByTag).leaf : "";
+  const directAirportResolved = directAirportTag ? resolveLeaf(directAirportTag, groupsByTag) : { path: [], leaf: "" };
+  const directAirportLeaf = directAirportResolved.leaf;
+  const directAirportLeafGroup =
+    directAirportResolved.path.length >= 2
+      ? directAirportResolved.path[directAirportResolved.path.length - 2]
+      : directAirportTag;
 
   const canToggleChain = normalized !== "direct" && chainedOptions.length > 0 && airportOptions.length > 0;
   const pulseTone =
@@ -417,9 +462,14 @@ function EgressControlCard(props: {
                     ))}
                   </select>
                   {airportLeaf && airportLeaf !== selectedAirport && (
-                    <div className={styles.flowBoxSub} title={airportLeaf}>
+                    <button
+                      type="button"
+                      className={styles.hopSubBtn}
+                      title={isZh ? `点击定位：${airportLeaf}` : `Locate ${airportLeaf}`}
+                      onClick={() => props.onLocateNode(airportLeafGroup, airportLeaf)}
+                    >
                       {airportLeaf}
-                    </div>
+                    </button>
                   )}
                 </div>
                 <FlowConnector active />
@@ -456,9 +506,14 @@ function EgressControlCard(props: {
                   ))}
                 </select>
                 {directAirportLeaf && directAirportLeaf !== directAirportTag && (
-                  <div className={styles.flowBoxSub} title={directAirportLeaf}>
+                  <button
+                    type="button"
+                    className={styles.hopSubBtn}
+                    title={isZh ? `点击定位：${directAirportLeaf}` : `Locate ${directAirportLeaf}`}
+                    onClick={() => props.onLocateNode(directAirportLeafGroup, directAirportLeaf)}
+                  >
                     {directAirportLeaf}
-                  </div>
+                  </button>
                 )}
               </div>
             )}
@@ -496,9 +551,14 @@ function EgressControlCard(props: {
                     ))}
                   </select>
                   {airportLeaf && airportLeaf !== selectedAirport && (
-                    <div className={styles.flowBoxSub} title={airportLeaf}>
+                    <button
+                      type="button"
+                      className={styles.hopSubBtn}
+                      title={isZh ? `点击定位：${airportLeaf}` : `Locate ${airportLeaf}`}
+                      onClick={() => props.onLocateNode(airportLeafGroup, airportLeaf)}
+                    >
                       {airportLeaf}
-                    </div>
+                    </button>
                   )}
                 </div>
                 <FlowConnector active />
@@ -889,6 +949,15 @@ export function GroupsView(props: { server: Server }) {
   const [leakResult, setLeakResult] = useState<DnsLeakResult | null>(null);
   const [leakLoading, setLeakLoading] = useState(false);
   const [leakNonce, setLeakNonce] = useState(0);
+  const [globalSortByDelay, setGlobalSortByDelay] = useState(
+    () => loadStoredString(SORT_BY_DELAY_KEY) === "1",
+  );
+  const [globalSortEpoch, setGlobalSortEpoch] = useState(0);
+  const [locateSignal, setLocateSignal] = useState<{
+    groupTag: string;
+    nodeTag: string;
+    nonce: number;
+  } | null>(null);
   const [subDialogOpen, setSubDialogOpen] = useState(false);
 
   useEffect(() => {
@@ -1139,29 +1208,101 @@ export function GroupsView(props: { server: Server }) {
     setEgressNonce((n) => n + 1);
   };
 
+  const toggleGlobalSort = () => {
+    const next = !globalSortByDelay;
+    setGlobalSortByDelay(next);
+    setGlobalSortEpoch((n) => n + 1);
+    saveStoredString(SORT_BY_DELAY_KEY, next ? "1" : "0");
+  };
+
+  const triggerLocate = (groupTag: string, nodeTag: string) => {
+    if (!groupTag || !nodeTag) {
+      return;
+    }
+    setLocateSignal((prev) => ({
+      groupTag,
+      nodeTag,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  };
+
+  const handleLocateCurrentActive = () => {
+    if (normalizedMode === "global") {
+      const aiGroup = groupsByTag.get("AI");
+      if (aiGroup?.selected) {
+        if (aiChained) {
+          triggerLocate("AI", aiGroup.selected);
+          return;
+        }
+        const resolved = resolveLeaf("AI", groupsByTag);
+        if (resolved.path.length >= 2) {
+          triggerLocate(resolved.path[resolved.path.length - 2], resolved.leaf);
+          return;
+        }
+      }
+    } else if (normalizedMode === "rule") {
+      const resolved = resolveLeaf("Proxy", groupsByTag);
+      if (resolved.path.length >= 2) {
+        triggerLocate(resolved.path[resolved.path.length - 2], resolved.leaf);
+        return;
+      }
+    }
+    const first = groups.data.groups.find((g) => Boolean(g.selected));
+    if (first?.selected) {
+      triggerLocate(first.tag, first.selected);
+    }
+  };
+
   return (
     <div className="page">
       <PageHeader
         title={t("Groups")}
         actions={
-          providers.length > 0 ? (
+          groups.data.groups.length > 0 ? (
             <div className={styles.headerActions}>
               <Button
                 size="small"
-                disabled={refreshingTarget !== null}
-                onClick={() => setSubDialogOpen(true)}
+                title={isZh ? "展开并滚动定位到当前正在使用的节点" : "Locate currently active node"}
+                onClick={handleLocateCurrentActive}
               >
-                <Icon name="add" size={16} />
-                {isZh ? "添加订阅" : "Add Sub"}
+                <LocateIcon />
+                {isZh ? "定位当前" : "Locate"}
               </Button>
               <Button
                 size="small"
-                disabled={refreshingTarget !== null}
-                onClick={() => void handleRefresh()}
+                variant={globalSortByDelay ? "primary" : undefined}
+                title={isZh ? "按测速延迟从快到慢排序所有分组" : "Sort all groups by fastest latency"}
+                onClick={toggleGlobalSort}
               >
-                {refreshingTarget === "__all__" ? <Spinner /> : <Icon name="sync" size={16} />}
-                {isZh ? "全部更新" : "Update All"}
+                <Icon name="swap_vert" size={16} />
+                {isZh
+                  ? globalSortByDelay
+                    ? "已按最快排序"
+                    : "按最快排序"
+                  : globalSortByDelay
+                    ? "Fastest"
+                    : "Sort Fastest"}
               </Button>
+              {providers.length > 0 && (
+                <>
+                  <Button
+                    size="small"
+                    disabled={refreshingTarget !== null}
+                    onClick={() => setSubDialogOpen(true)}
+                  >
+                    <Icon name="add" size={16} />
+                    {isZh ? "添加订阅" : "Add Sub"}
+                  </Button>
+                  <Button
+                    size="small"
+                    disabled={refreshingTarget !== null}
+                    onClick={() => void handleRefresh()}
+                  >
+                    {refreshingTarget === "__all__" ? <Spinner /> : <Icon name="sync" size={16} />}
+                    {isZh ? "全部更新" : "Update All"}
+                  </Button>
+                </>
+              )}
             </div>
           ) : undefined
         }
@@ -1218,6 +1359,7 @@ export function GroupsView(props: { server: Server }) {
           leakResult={leakResult}
           leakLoading={leakLoading}
           onCheckLeak={() => setLeakNonce((n) => n + 1)}
+          onLocateNode={triggerLocate}
           isZh={isZh}
         />
       )}
@@ -1250,6 +1392,13 @@ export function GroupsView(props: { server: Server }) {
             roleBadge={roleBadge}
             detours={detours}
             provider={provider}
+            defaultSortByDelay={globalSortByDelay}
+            sortSyncEpoch={globalSortEpoch}
+            locateTarget={
+              locateSignal && locateSignal.groupTag === group.tag
+                ? { nodeTag: locateSignal.nodeTag, nonce: locateSignal.nonce }
+                : null
+            }
             refreshing={refreshingTarget === group.tag || (refreshingTarget === "__all__" && provider !== undefined)}
             refreshDisabled={refreshingTarget !== null}
             onRefresh={provider ? () => void handleRefresh(group.tag) : undefined}
@@ -1266,6 +1415,9 @@ function GroupCard(props: {
   roleBadge?: { label: string; tone: "good" | "info" } | null;
   detours: Record<string, OutboundDetourInfo>;
   provider?: SubscriptionProvider;
+  defaultSortByDelay: boolean;
+  sortSyncEpoch: number;
+  locateTarget: { nodeTag: string; nonce: number } | null;
   refreshing?: boolean;
   refreshDisabled?: boolean;
   onRefresh?: () => void;
@@ -1278,6 +1430,10 @@ function GroupCard(props: {
   const subClock = formatSubClock(provider?.updatedAt);
   const subTraffic = formatTrafficSummary(provider?.userinfo, isZh);
   const quotaUsage = getTrafficUsage(provider?.userinfo);
+  const [sortByDelay, setSortByDelay] = useState(props.defaultSortByDelay);
+  const [locatedNode, setLocatedNode] = useState<string | null>(null);
+  const nodeElementsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const locateClearTimerRef = useRef<number | null>(null);
   const [testingNodes, setTestingNodes] = useState<Set<string>>(() => new Set());
   const [freshNodes, setFreshNodes] = useState<Set<string>>(() => new Set());
   const [testProgress, setTestProgress] = useState<{ done: number; total: number } | null>(null);
@@ -1293,6 +1449,59 @@ function GroupCard(props: {
   if (expanded && !itemsMounted) {
     setItemsMounted(true);
   }
+
+  const displayItems = useMemo(
+    () => (sortByDelay ? sortItemsByDelay(group.items) : group.items),
+    [group.items, sortByDelay],
+  );
+
+  useEffect(() => {
+    if (props.sortSyncEpoch > 0) {
+      setSortByDelay(props.defaultSortByDelay);
+    }
+  }, [props.sortSyncEpoch, props.defaultSortByDelay]);
+
+  const locateNode = (targetTag: string) => {
+    if (!targetTag || !group.items.some((item) => item.tag === targetTag)) {
+      return;
+    }
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const scrollAndHighlight = () => {
+      const el = nodeElementsRef.current.get(targetTag);
+      if (el) {
+        el.scrollIntoView({
+          behavior: reducedMotion ? "auto" : "smooth",
+          block: "center",
+        });
+      }
+      setLocatedNode(targetTag);
+      if (locateClearTimerRef.current !== null) {
+        window.clearTimeout(locateClearTimerRef.current);
+      }
+      locateClearTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setLocatedNode(null);
+        }
+      }, 1900);
+    };
+
+    if (!expanded) {
+      setExpandOverride(true);
+      api.setGroupExpand(group.tag, true).catch(() => setExpandOverride(null));
+      window.setTimeout(scrollAndHighlight, 290);
+    } else {
+      window.requestAnimationFrame(scrollAndHighlight);
+    }
+  };
+
+  const locateNodeRef = useRef(locateNode);
+  locateNodeRef.current = locateNode;
+
+  useEffect(() => {
+    if (props.locateTarget) {
+      locateNodeRef.current(props.locateTarget.nodeTag);
+    }
+  }, [props.locateTarget]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1421,7 +1630,7 @@ function GroupCard(props: {
       return;
     }
 
-    const targets = group.items.map((item) => item.tag);
+    const targets = displayItems.map((item) => item.tag);
     if (targets.length === 0) {
       return;
     }
@@ -1544,12 +1753,40 @@ function GroupCard(props: {
         actions={
           <>
             {selected && (
-              <span className={styles.selectedNode} title={selected}>
+              <button
+                type="button"
+                className={styles.selectedNode}
+                title={isZh ? `点击定位当前节点：${selected}` : `Locate ${selected}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  locateNode(selected);
+                }}
+              >
                 <span className={styles.selectedDot} aria-hidden="true" />
                 <span className={styles.selectedNodeText}>{selected}</span>
-              </span>
+                <LocateIcon />
+              </button>
             )}
             <Badge>{group.items.length}</Badge>
+            <IconButton
+              className={styles.groupTest}
+              active={sortByDelay}
+              title={
+                sortByDelay
+                  ? isZh
+                    ? "已按最快排序（点击恢复默认顺序）"
+                    : "Sorted by fastest (click for default order)"
+                  : isZh
+                    ? "按最快延迟排序"
+                    : "Sort by fastest latency"
+              }
+              onClick={(event) => {
+                event.stopPropagation();
+                setSortByDelay((prev) => !prev);
+              }}
+            >
+              <Icon name="swap_vert" />
+            </IconButton>
             {provider && (
               <IconButton
                 className={styles.groupTest}
@@ -1596,7 +1833,7 @@ function GroupCard(props: {
             aria-label={t("Expand")}
             onClick={toggleExpand}
           >
-            {group.items.map((item) => {
+            {displayItems.map((item) => {
               const tone = item.urlTestDelay > 0 ? urlTestDelayTone(item.urlTestDelay) : "";
               return (
                 <span
@@ -1616,14 +1853,22 @@ function GroupCard(props: {
         </div>
         <div ref={itemsPanel} className={styles.groupPanel} inert={!expanded}>
           <div className={styles.groupItems}>
-            {itemsMounted && group.items.map((item) => (
+            {itemsMounted && displayItems.map((item) => (
               <GroupItemCard
                 key={item.tag}
                 item={item}
                 detourInfo={props.detours[item.tag]}
                 selected={item.tag === selected}
+                located={locatedNode === item.tag}
                 groupTesting={testingNodes.has(item.tag)}
                 groupFresh={freshNodes.has(item.tag)}
+                buttonRef={(el) => {
+                  if (el) {
+                    nodeElementsRef.current.set(item.tag, el);
+                  } else {
+                    nodeElementsRef.current.delete(item.tag);
+                  }
+                }}
                 onSelect={() => selectItem(item)}
               />
             ))}
@@ -1638,8 +1883,10 @@ function GroupItemCard(props: {
   item: GroupItem;
   detourInfo?: OutboundDetourInfo;
   selected: boolean;
+  located?: boolean;
   groupTesting?: boolean;
   groupFresh?: boolean;
+  buttonRef?: (el: HTMLButtonElement | null) => void;
   onSelect: () => void;
 }) {
   const api = useApi();
@@ -1716,10 +1963,12 @@ function GroupItemCard(props: {
   return (
     <>
       <button
+        ref={props.buttonRef}
         type="button"
         className={cx(
           styles.groupItem,
           props.selected && styles.selected,
+          props.located && styles.groupItemLocated,
           isTesting && styles.groupItemTesting,
           isFresh && styles.groupItemFresh,
         )}
