@@ -68,6 +68,7 @@ import {
 } from "../components/ui";
 import type { Group, GroupItem } from "../gen/daemon/started_service_pb";
 import { loadStoredString, saveStoredString } from "../lib/storage";
+import { AirportPickerBox, ChainPipeline } from "./ChainPipeline";
 import styles from "./GroupsView.module.css";
 import { cx } from "../lib/cx";
 
@@ -223,212 +224,6 @@ function matchDnsPreset(settings: DnsSettings): string {
   return found ? found.id : "custom";
 }
 
-function ChainPipeline(props: {
-  hops: string[];
-  airports: string[];
-  staticNodes: StaticNodeInfo[];
-  groupsByTag: Map<string, Group>;
-  detours: Record<string, OutboundDetourInfo>;
-  chainSaving: boolean;
-  onUpdateChain: (nextHops: string[]) => void;
-  onLocateNode: (groupTag: string, nodeTag: string) => void;
-  isZh: boolean;
-}) {
-  const { hops, airports, staticNodes, groupsByTag, detours, chainSaving, isZh } = props;
-  const [addingHop, setAddingHop] = useState(false);
-
-  useEffect(() => {
-    setAddingHop(false);
-  }, [hops, chainSaving]);
-
-  const staticNodeMap = useMemo(
-    () => new Map(staticNodes.map((n) => [n.tag, n])),
-    [staticNodes],
-  );
-  const airportSet = useMemo(() => new Set(airports), [airports]);
-
-  const unusedStatic = useMemo(
-    () => staticNodes.filter((n) => !hops.includes(n.tag)),
-    [staticNodes, hops],
-  );
-  const unusedAirports = useMemo(
-    () => airports.filter((a) => !hops.includes(a)),
-    [airports, hops],
-  );
-  const canAddMore = hops.length < 3 && (unusedStatic.length > 0 || unusedAirports.length > 0);
-
-  return (
-    <>
-      {hops.map((hop, idx) => {
-        const staticNode = staticNodeMap.get(hop);
-        const isStatic = Boolean(staticNode);
-        const resolved = !isStatic ? resolveLeaf(hop, groupsByTag) : null;
-        const leaf = resolved?.leaf ?? "";
-        const leafGroup =
-          resolved && resolved.path.length >= 2
-            ? resolved.path[resolved.path.length - 2]
-            : hop;
-        const staticServer = staticNode?.server || detours[hop]?.server;
-        const hasOption = isStatic || airportSet.has(hop);
-
-        return (
-          <div key={`${idx}-${hop}`} className={styles.hopSegment}>
-            <FlowConnector active />
-            <div className={cx(styles.flowBox, isStatic ? styles.flowBoxLanding : styles.flowBoxTransit)}>
-              <div className={styles.flowBoxTop}>
-                <span className={styles.flowBoxKind}>
-                  {`HOP ${idx + 1} · ${isStatic ? (isZh ? "静态 IP" : "STATIC IP") : isZh ? "机场" : "AIRPORT"}`}
-                </span>
-                {hops.length > 1 && (
-                  <button
-                    type="button"
-                    className={styles.hopRemoveBtn}
-                    disabled={chainSaving}
-                    title={isZh ? "移除此跳" : "Remove hop"}
-                    aria-label={isZh ? `移除第 ${idx + 1} 跳` : `Remove hop ${idx + 1}`}
-                    onClick={() => props.onUpdateChain(hops.filter((_, i) => i !== idx))}
-                  >
-                    <Icon name="close" size={12} />
-                  </button>
-                )}
-              </div>
-              <select
-                className={styles.hopSelect}
-                aria-label={isZh ? `选择第 ${idx + 1} 跳节点` : `Select hop ${idx + 1}`}
-                disabled={chainSaving}
-                value={hop}
-                onChange={(e) => {
-                  const next = [...hops];
-                  next[idx] = e.target.value;
-                  props.onUpdateChain(next);
-                }}
-              >
-                {!hasOption && <option value={hop}>{hop}</option>}
-                {staticNodes.length > 0 && (
-                  <optgroup label={isZh ? "静态 IP" : "Static IPs"}>
-                    {staticNodes.map((n) => (
-                      <option
-                        key={n.tag}
-                        value={n.tag}
-                        disabled={hops.includes(n.tag) && n.tag !== hop}
-                      >
-                        {n.tag}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {airports.length > 0 && (
-                  <optgroup label={isZh ? "机场订阅" : "Airports"}>
-                    {airports.map((a) => (
-                      <option
-                        key={a}
-                        value={a}
-                        disabled={hops.includes(a) && a !== hop}
-                      >
-                        {a}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-              {isStatic ? (
-                staticServer ? (
-                  <button
-                    type="button"
-                    className={styles.hopSubBtn}
-                    title={isZh ? `点击定位静态 IP：${hop}` : `Locate static IP ${hop}`}
-                    onClick={() => props.onLocateNode("StaticIP", hop)}
-                  >
-                    {staticServer}
-                  </button>
-                ) : null
-              ) : leaf && leaf !== hop ? (
-                <button
-                  type="button"
-                  className={styles.hopSubBtn}
-                  title={isZh ? `点击定位：${leaf}` : `Locate ${leaf}`}
-                  onClick={() => props.onLocateNode(leafGroup, leaf)}
-                >
-                  {leaf}
-                </button>
-              ) : null}
-            </div>
-          </div>
-        );
-      })}
-      {canAddMore && (
-        <div className={styles.hopSegment}>
-          <FlowConnector active={false} />
-          {!addingHop ? (
-            <button
-              type="button"
-              className={styles.addHopBtn}
-              disabled={chainSaving}
-              title={isZh ? "在链路末尾追加一跳（支持机场或静态 IP）" : "Append another hop"}
-              onClick={() => setAddingHop(true)}
-            >
-              <Icon name="add" size={16} />
-              <span>{isZh ? "加一跳" : "Add Hop"}</span>
-            </button>
-          ) : (
-            <div className={styles.addHopPicker}>
-              <div className={styles.flowBoxTop}>
-                <span className={styles.flowBoxKind}>
-                  {isZh ? `添加第 ${hops.length + 1} 跳` : `ADD HOP ${hops.length + 1}`}
-                </span>
-                <button
-                  type="button"
-                  className={styles.hopRemoveBtn}
-                  aria-label={isZh ? "取消" : "Cancel"}
-                  onClick={() => setAddingHop(false)}
-                >
-                  <Icon name="close" size={12} />
-                </button>
-              </div>
-              <select
-                className={styles.hopSelect}
-                aria-label={isZh ? "选择要追加的节点" : "Select hop to add"}
-                autoFocus
-                defaultValue=""
-                disabled={chainSaving}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val) {
-                    setAddingHop(false);
-                    props.onUpdateChain([...hops, val]);
-                  }
-                }}
-              >
-                <option value="" disabled>
-                  {isZh ? "选择静态 IP 或机场..." : "Pick Static IP or Airport..."}
-                </option>
-                {unusedStatic.length > 0 && (
-                  <optgroup label={isZh ? "静态 IP" : "Static IPs"}>
-                    {unusedStatic.map((n) => (
-                      <option key={n.tag} value={n.tag}>
-                        {n.tag}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {unusedAirports.length > 0 && (
-                  <optgroup label={isZh ? "机场订阅" : "Airports"}>
-                    {unusedAirports.map((a) => (
-                      <option key={a} value={a}>
-                        {a}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-            </div>
-          )}
-        </div>
-      )}
-    </>
-  );
-}
-
 function EgressControlCard(props: {
   modeList: string[];
   currentMode: string;
@@ -464,10 +259,6 @@ function EgressControlCard(props: {
 
   const airportOptions = useMemo(() => proxyGroup?.items ?? [], [proxyGroup]);
   const selectedAirport = proxyGroup?.selected || airportOptions[0]?.tag || "";
-  const airportResolved = selectedAirport ? resolveLeaf(selectedAirport, groupsByTag) : { path: [], leaf: "" };
-  const airportLeaf = airportResolved.leaf;
-  const airportLeafGroup =
-    airportResolved.path.length >= 2 ? airportResolved.path[airportResolved.path.length - 2] : selectedAirport;
 
   const airports = useMemo(
     () =>
@@ -672,9 +463,9 @@ function EgressControlCard(props: {
               chainSaving={props.chainSaving}
               onUpdateChain={props.onUpdateChain}
               onLocateNode={props.onLocateNode}
+              resolveLeaf={resolveLeaf}
               isZh={isZh}
             />
-            <FlowConnector active />
             <EgressIpBox
               label={isZh ? "EXIT · 实测出口 IP" : "EXIT · LIVE IP"}
               loading={props.egressLoading}
@@ -693,31 +484,16 @@ function EgressControlCard(props: {
                   <div className={styles.flowBoxMain}>{isZh ? "本机" : "Local"}</div>
                 </div>
                 <FlowConnector active />
-                <div className={cx(styles.flowBox, styles.flowBoxTransit)}>
-                  <div className={styles.flowBoxKind}>{isZh ? "AIRPORT · 海外出口" : "AIRPORT"}</div>
-                  <select
-                    className={styles.hopSelect}
-                    aria-label={isZh ? "选择海外机场" : "Select overseas airport"}
-                    value={selectedAirport}
-                    onChange={(e) => props.onSelectAirport(e.target.value)}
-                  >
-                    {airportOptions.map((item) => (
-                      <option key={item.tag} value={item.tag}>
-                        {item.tag}
-                      </option>
-                    ))}
-                  </select>
-                  {airportLeaf && airportLeaf !== selectedAirport && (
-                    <button
-                      type="button"
-                      className={styles.hopSubBtn}
-                      title={isZh ? `点击定位：${airportLeaf}` : `Locate ${airportLeaf}`}
-                      onClick={() => props.onLocateNode(airportLeafGroup, airportLeaf)}
-                    >
-                      {airportLeaf}
-                    </button>
-                  )}
-                </div>
+                <AirportPickerBox
+                  label={isZh ? "AIRPORT · 海外出口" : "AIRPORT"}
+                  selectedAirport={selectedAirport}
+                  airports={airports}
+                  groupsByTag={groupsByTag}
+                  resolveLeaf={resolveLeaf}
+                  onSelectAirport={props.onSelectAirport}
+                  onLocateNode={props.onLocateNode}
+                  isZh={isZh}
+                />
                 <FlowConnector active />
                 <EgressIpBox
                   label={isZh ? "EXIT · 海外实测 IP" : "EXIT · LIVE IP"}
@@ -743,9 +519,9 @@ function EgressControlCard(props: {
                   chainSaving={props.chainSaving}
                   onUpdateChain={props.onUpdateChain}
                   onLocateNode={props.onLocateNode}
+                  resolveLeaf={resolveLeaf}
                   isZh={isZh}
                 />
-                <FlowConnector active />
                 <div className={cx(styles.flowBox, styles.flowBoxExit)}>
                   <div className={styles.flowBoxKind}>{isZh ? "EXIT · AI 出口" : "AI EXIT"}</div>
                   <div className={styles.flowBoxMain}>
