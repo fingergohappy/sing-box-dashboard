@@ -229,6 +229,7 @@ function EgressControlCard(props: {
   currentMode: string;
   onModeChange: (mode: string) => void;
   groupsByTag: Map<string, Group>;
+  providersByName: Map<string, SubscriptionProvider>;
   detours: Record<string, OutboundDetourInfo>;
   chainState: ChainResponse | null;
   chainSaving: boolean;
@@ -237,6 +238,8 @@ function EgressControlCard(props: {
   egressInfo: EgressInfo | null;
   onRefreshEgress: () => void;
   onSelectAirport: (tag: string) => void;
+  onOpenStaticManager: () => void;
+  onOpenSubManager: () => void;
   dnsSettings: DnsSettings | null;
   dnsSaving: boolean;
   dnsFlushing: boolean;
@@ -459,10 +462,13 @@ function EgressControlCard(props: {
               airports={airports}
               staticNodes={staticNodes}
               groupsByTag={groupsByTag}
+              providersByName={props.providersByName}
               detours={detours}
               chainSaving={props.chainSaving}
               onUpdateChain={props.onUpdateChain}
               onLocateNode={props.onLocateNode}
+              onOpenStaticManager={props.onOpenStaticManager}
+              onOpenSubManager={props.onOpenSubManager}
               resolveLeaf={resolveLeaf}
               isZh={isZh}
             />
@@ -489,9 +495,11 @@ function EgressControlCard(props: {
                   selectedAirport={selectedAirport}
                   airports={airports}
                   groupsByTag={groupsByTag}
+                  providersByName={props.providersByName}
                   resolveLeaf={resolveLeaf}
                   onSelectAirport={props.onSelectAirport}
                   onLocateNode={props.onLocateNode}
+                  onOpenSubManager={props.onOpenSubManager}
                   isZh={isZh}
                 />
                 <FlowConnector active />
@@ -515,10 +523,13 @@ function EgressControlCard(props: {
                   airports={airports}
                   staticNodes={staticNodes}
                   groupsByTag={groupsByTag}
+                  providersByName={props.providersByName}
                   detours={detours}
                   chainSaving={props.chainSaving}
                   onUpdateChain={props.onUpdateChain}
                   onLocateNode={props.onLocateNode}
+                  onOpenStaticManager={props.onOpenStaticManager}
+                  onOpenSubManager={props.onOpenSubManager}
                   resolveLeaf={resolveLeaf}
                   isZh={isZh}
                 />
@@ -901,7 +912,6 @@ export function GroupsView(props: { server: Server }) {
   const normalizedMode = currentMode.toLowerCase();
   const aiSelected = groupsByTag.get("AI")?.selected ?? "";
   const activeChainHops = useMemo(() => chainState?.hops ?? [], [chainState]);
-  const isMultiHop = activeChainHops.length > 1;
 
   const routeFingerprint = useMemo(() => {
     const proxySel = groupsByTag.get("Proxy")?.selected ?? "";
@@ -1162,7 +1172,9 @@ export function GroupsView(props: { server: Server }) {
         return;
       }
     }
-    const first = groups.data.groups.find((g) => g.tag !== "AI" && Boolean(g.selected));
+    const first = groups.data.groups.find(
+      (g) => g.tag !== "AI" && g.tag !== "Proxy" && Boolean(g.selected),
+    );
     if (first?.selected) {
       triggerLocate(first.tag, first.selected);
     }
@@ -1179,8 +1191,8 @@ export function GroupsView(props: { server: Server }) {
   }, [chainState]);
 
   const visibleGroups = useMemo(() => {
-    const filtered = groups.data.groups.filter((g) => g.tag !== "AI");
-    const rank = (tag: string) => (tag === "StaticIP" ? 0 : tag === "Proxy" ? 1 : 2);
+    const filtered = groups.data.groups.filter((g) => g.tag !== "AI" && g.tag !== "Proxy");
+    const rank = (tag: string) => (tag === "StaticIP" ? 0 : 1);
     return filtered
       .map((group, idx) => ({ group, idx }))
       .sort((a, b) => {
@@ -1298,6 +1310,7 @@ export function GroupsView(props: { server: Server }) {
               });
           }}
           groupsByTag={groupsByTag}
+          providersByName={providersByName}
           detours={detours}
           chainState={chainState}
           chainSaving={chainSaving}
@@ -1306,6 +1319,8 @@ export function GroupsView(props: { server: Server }) {
           egressInfo={egressInfo}
           onRefreshEgress={() => setEgressNonce((n) => n + 1)}
           onSelectAirport={handleSelectAirport}
+          onOpenStaticManager={() => setStaticDialogOpen(true)}
+          onOpenSubManager={() => setSubDialogOpen(true)}
           dnsSettings={dnsSettings}
           dnsSaving={dnsSaving}
           dnsFlushing={dnsFlushing}
@@ -1327,26 +1342,13 @@ export function GroupsView(props: { server: Server }) {
         const isStaticPool = group.tag === "StaticIP";
         const roleBadge = isStaticPool
           ? { label: isZh ? "落地节点池" : "Static Pool", tone: "info" as const }
-          : normalizedMode === "global" && group.tag === "Proxy" && isMultiHop
-            ? { label: isZh ? "链式前置" : "Chain Relay", tone: "info" as const }
-            : normalizedMode === "rule" && group.tag === "Proxy"
-              ? {
-                  label: isMultiHop
-                    ? isZh
-                      ? "海外出口 · 链式前置"
-                      : "Rule Exit · Relay"
-                    : isZh
-                      ? "海外出口"
-                      : "Rule Exit",
-                  tone: "good" as const,
-                }
-              : null;
+          : null;
         return (
           <GroupCard
             key={group.tag}
             group={group}
             displayName={isStaticPool ? (isZh ? "静态 IP" : "Static IPs") : undefined}
-            isCore={isStaticPool || group.tag === "Proxy"}
+            isCore={isStaticPool}
             roleBadge={roleBadge}
             detours={detours}
             staticServers={isStaticPool ? staticServersByTag : undefined}

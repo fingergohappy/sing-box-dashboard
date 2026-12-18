@@ -1,18 +1,18 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type RefObject,
-} from "react";
+import { useMemo, useState } from "react";
 
 import { proxyDisplayType, urlTestDelayTone } from "../api/format";
-import type { OutboundDetourInfo, StaticNodeInfo } from "../api/subscriptions";
-import { useDismiss } from "../app/hooks";
-import { useLatestRef } from "../app/useLatest";
+import {
+  formatSubClock,
+  formatTrafficSummary,
+  getTrafficUsage,
+  type OutboundDetourInfo,
+  type StaticNodeInfo,
+  type SubscriptionProvider,
+} from "../api/subscriptions";
+import { useApi } from "../app/context";
+import { showError } from "../app/errorStore";
 import { Icon } from "../components/Icon";
+import { Badge, Button, Dialog, IconButton, Spinner } from "../components/ui";
 import type { Group } from "../gen/daemon/started_service_pb";
 import { cx } from "../lib/cx";
 import styles from "./ChainPipeline.module.css";
@@ -24,114 +24,106 @@ type ResolveLeafFn = (
   groupsByTag: Map<string, Group>,
 ) => { path: string[]; leaf: string };
 
-function useAnchoredPopover(
-  anchorRef: RefObject<HTMLElement | null>,
-  popoverRef: RefObject<HTMLDivElement | null>,
-  open: boolean,
-  onDismiss: () => void,
-) {
-  const dismissRef = useLatestRef(onDismiss);
-  useLayoutEffect(() => {
-    if (!open || !anchorRef.current || !popoverRef.current) {
-      return;
-    }
-    const pop = popoverRef.current;
-    const anchor = anchorRef.current;
-    const anchorRect = anchor.getBoundingClientRect();
+type ChainPickerState =
+  | { mode: "replace"; idx: number }
+  | { mode: "insert"; insertIndex: number };
 
-    if (typeof pop.showPopover === "function") {
-      try {
-        pop.showPopover();
-      } catch {
-        // Already open or unsupported in current environment.
+function ChainPreviewBar(props: {
+  hops: string[];
+  pickerState: ChainPickerState;
+  isZh: boolean;
+}) {
+  const { hops, pickerState, isZh } = props;
+
+  type PreviewSlot = {
+    key: string;
+    label: string;
+    active?: boolean;
+  };
+
+  const slots: PreviewSlot[] = [];
+  if (pickerState.mode === "insert") {
+    for (let i = 0; i <= hops.length; i += 1) {
+      if (i === pickerState.insertIndex) {
+        slots.push({
+          key: `ins-${i}`,
+          label: isZh ? "插在这里" : "Insert Here",
+          active: true,
+        });
+      }
+      if (i < hops.length) {
+        slots.push({ key: `hop-${i}-${hops[i]}`, label: hops[i] });
       }
     }
+  } else {
+    hops.forEach((hop, idx) => {
+      slots.push({
+        key: `hop-${idx}-${hop}`,
+        label: idx === pickerState.idx ? (isZh ? `替换 · ${hop}` : `Replace · ${hop}`) : hop,
+        active: idx === pickerState.idx,
+      });
+    });
+  }
 
-    const popRect = pop.getBoundingClientRect();
-    const margin = 10;
-    const gap = 8;
-
-    let left = anchorRect.left;
-    if (left + popRect.width > window.innerWidth - margin) {
-      left = anchorRect.right - popRect.width;
-    }
-    left = Math.max(margin, Math.min(left, window.innerWidth - popRect.width - margin));
-
-    let top = anchorRect.bottom + gap;
-    const openUp =
-      top + popRect.height > window.innerHeight - margin &&
-      anchorRect.top - popRect.height - gap >= margin;
-    if (openUp) {
-      top = anchorRect.top - popRect.height - gap;
-    }
-
-    pop.style.left = `${Math.round(left)}px`;
-    pop.style.top = `${Math.round(top)}px`;
-    pop.dataset.placement = openUp ? "top" : "bottom";
-
-    const onScroll = (event: Event) => {
-      if (!(event.target instanceof Node) || pop.contains(event.target)) {
-        return;
-      }
-      if (!event.target.contains(anchor)) {
-        return;
-      }
-      dismissRef.current();
-    };
-    window.addEventListener("scroll", onScroll, true);
-    return () => {
-      window.removeEventListener("scroll", onScroll, true);
-      if (typeof pop.hidePopover === "function") {
-        try {
-          pop.hidePopover();
-        } catch {
-          // Ignore if already closed.
-        }
-      }
-    };
-  }, [open, anchorRef, popoverRef, dismissRef]);
+  return (
+    <div className={styles.previewBar} aria-label={isZh ? "链路预览" : "Chain preview"}>
+      <span className={styles.previewEndpoint}>{isZh ? "本机" : "Local"}</span>
+      {slots.map((slot) => (
+        <span key={slot.key} className={styles.previewSegment}>
+          <span className={styles.previewArrow} aria-hidden="true">
+            →
+          </span>
+          <span className={cx(styles.previewChip, slot.active && styles.previewChipActive)}>
+            {slot.label}
+          </span>
+        </span>
+      ))}
+      <span className={styles.previewArrow} aria-hidden="true">
+        →
+      </span>
+      <span className={cx(styles.previewEndpoint, styles.previewExit)}>EXIT</span>
+    </div>
+  );
 }
 
-function NodePickerPopover(props: {
-  open: boolean;
-  anchorRef: RefObject<HTMLElement | null>;
+function NodePickerDialog(props: {
   title: string;
   selectedTag?: string;
+  hops?: string[];
+  pickerState?: ChainPickerState;
   usedHopIndexByTag: Map<string, number>;
   airports: string[];
   staticNodes: StaticNodeInfo[];
   groupsByTag: Map<string, Group>;
+  providersByName: Map<string, SubscriptionProvider>;
   resolveLeaf: ResolveLeafFn;
   airportsOnly?: boolean;
   isZh: boolean;
   onSelect: (tag: string) => void;
   onClose: () => void;
+  onOpenStaticManager?: () => void;
+  onOpenSubManager?: () => void;
 }) {
   const {
-    open,
-    anchorRef,
     title,
     selectedTag,
+    hops,
+    pickerState,
     usedHopIndexByTag,
     airports,
     staticNodes,
     groupsByTag,
+    providersByName,
     resolveLeaf,
     airportsOnly,
     isZh,
     onSelect,
     onClose,
   } = props;
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const api = useApi();
+  const [query, setQuery] = useState("");
   const [tab, setTab] = useState<PickerTab>("all");
-
-  useEffect(() => {
-    if (open) {
-      setTab("all");
-    }
-  }, [open]);
-
-  useAnchoredPopover(anchorRef, popoverRef, open, onClose);
+  const [testingTags, setTestingTags] = useState<Set<string>>(() => new Set());
 
   const staticGroupItems = useMemo(() => {
     const map = new Map<string, { delay: number; type: string }>();
@@ -144,230 +136,392 @@ function NodePickerPopover(props: {
     return map;
   }, [groupsByTag]);
 
-  if (!open) {
-    return null;
-  }
+  const normalizedQuery = query.trim().toLowerCase();
 
-  const showStatic = !airportsOnly && staticNodes.length > 0;
-  const showTabs = showStatic && airports.length > 0;
-  const renderAirports = airports.length > 0 && (tab === "all" || tab === "airports");
-  const renderStatic = showStatic && (tab === "all" || tab === "static");
+  const filteredAirports = useMemo(() => {
+    if (!normalizedQuery) {
+      return airports;
+    }
+    return airports.filter((tag) => {
+      if (tag.toLowerCase().includes(normalizedQuery)) {
+        return true;
+      }
+      const leaf = resolveLeaf(tag, groupsByTag).leaf;
+      return leaf.toLowerCase().includes(normalizedQuery);
+    });
+  }, [airports, normalizedQuery, resolveLeaf, groupsByTag]);
 
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
+  const filteredStatic = useMemo(() => {
+    if (airportsOnly) {
+      return [];
+    }
+    if (!normalizedQuery) {
+      return staticNodes;
+    }
+    return staticNodes.filter((node) => {
+      const hay = `${node.tag} ${node.server ?? ""} ${node.type ?? ""}`.toLowerCase();
+      return hay.includes(normalizedQuery);
+    });
+  }, [airportsOnly, staticNodes, normalizedQuery]);
+
+  const showStaticSection = !airportsOnly && staticNodes.length > 0;
+  const showTabs = showStaticSection && airports.length > 0;
+  const renderAirports = filteredAirports.length > 0 && (tab === "all" || tab === "airports");
+  const renderStatic = filteredStatic.length > 0 && (tab === "all" || tab === "static");
+  const isEmpty = !renderAirports && !renderStatic;
+
+  const handleTestStatic = (tag: string) => {
+    if (testingTags.has(tag)) {
       return;
     }
-    const options = Array.from(
-      popoverRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)') ?? [],
-    );
-    if (options.length === 0) {
-      return;
-    }
-    event.preventDefault();
-    if (event.key === "Home") {
-      options[0]?.focus();
-      return;
-    }
-    if (event.key === "End") {
-      options[options.length - 1]?.focus();
-      return;
-    }
-    const idx = options.indexOf(document.activeElement as HTMLButtonElement);
-    const next =
-      idx === -1
-        ? event.key === "ArrowDown"
-          ? 0
-          : options.length - 1
-        : (idx + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
-    options[next]?.focus();
+    setTestingTags((prev) => {
+      const next = new Set(prev);
+      next.add(tag);
+      return next;
+    });
+    api
+      .urlTest(tag)
+      .catch(showError)
+      .finally(() => {
+        window.setTimeout(() => {
+          setTestingTags((prev) => {
+            if (!prev.has(tag)) return prev;
+            const next = new Set(prev);
+            next.delete(tag);
+            return next;
+          });
+        }, 450);
+      });
   };
 
   return (
-    <div
-      ref={popoverRef}
-      popover="manual"
-      className={styles.pickerPopover}
-      role="listbox"
-      aria-label={title}
-      onKeyDown={handleKeyDown}
-    >
-      <div className={styles.pickerHeader}>
-        <span className={styles.pickerTitle}>{title}</span>
-        {showTabs && (
-          <div className={styles.pickerTabs} role="tablist" aria-label={isZh ? "节点类型筛选" : "Filter node type"}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "all"}
-              className={cx(styles.pickerTab, tab === "all" && styles.pickerTabActive)}
-              onClick={() => setTab("all")}
-            >
-              {isZh ? "全部" : "All"}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "airports"}
-              className={cx(styles.pickerTab, tab === "airports" && styles.pickerTabActive)}
-              onClick={() => setTab("airports")}
-            >
-              {isZh ? `机场 (${airports.length})` : `Airports (${airports.length})`}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "static"}
-              className={cx(styles.pickerTab, tab === "static" && styles.pickerTabActive)}
-              onClick={() => setTab("static")}
-            >
-              {isZh ? `静态 IP (${staticNodes.length})` : `Static (${staticNodes.length})`}
-            </button>
+    <Dialog onClose={onClose} className={styles.pickerDialog}>
+      <div className={styles.modalShell}>
+        <div className={styles.modalHeader}>
+          <div className={styles.modalHeadRow}>
+            <h1 className={styles.modalTitle}>{title}</h1>
+            <IconButton aria-label={isZh ? "关闭" : "Close"} onClick={onClose}>
+              <Icon name="close" size={18} />
+            </IconButton>
           </div>
-        )}
-      </div>
-
-      <div className={styles.pickerScroll}>
-        {renderAirports && (
-          <div className={styles.pickerGroup}>
-            {showStatic && (
-              <div className={styles.pickerGroupLabel}>
-                <span className={cx(styles.pickerGroupDot, styles.dotAirport)} aria-hidden="true" />
-                <span>{isZh ? "机场订阅" : "AIRPORT SUBSCRIPTIONS"}</span>
+          {hops && pickerState && (
+            <ChainPreviewBar hops={hops} pickerState={pickerState} isZh={isZh} />
+          )}
+          <div className={styles.modalToolbar}>
+            <div className={styles.searchWrap}>
+              <span className={styles.searchIcon} aria-hidden="true">
+                <Icon name="search" size={15} />
+              </span>
+              <input
+                type="search"
+                className={styles.searchInput}
+                autoFocus
+                value={query}
+                placeholder={
+                  airportsOnly
+                    ? isZh
+                      ? "搜索机场或当前节点..."
+                      : "Search airports or active node..."
+                    : isZh
+                      ? "搜索机场、静态 IP、地址或协议..."
+                      : "Search airports, static IPs, hosts, or protocols..."
+                }
+                aria-label={isZh ? "搜索节点" : "Search nodes"}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            {showTabs && (
+              <div
+                className={styles.filterTabs}
+                role="tablist"
+                aria-label={isZh ? "节点类型筛选" : "Filter node type"}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "all"}
+                  className={cx(styles.filterTab, tab === "all" && styles.filterTabActive)}
+                  onClick={() => setTab("all")}
+                >
+                  {isZh ? "全部" : "All"}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "airports"}
+                  className={cx(styles.filterTab, tab === "airports" && styles.filterTabActive)}
+                  onClick={() => setTab("airports")}
+                >
+                  {isZh ? `机场 (${filteredAirports.length})` : `Airports (${filteredAirports.length})`}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "static"}
+                  className={cx(styles.filterTab, tab === "static" && styles.filterTabActive)}
+                  onClick={() => setTab("static")}
+                >
+                  {isZh ? `静态 IP (${filteredStatic.length})` : `Static (${filteredStatic.length})`}
+                </button>
               </div>
             )}
-            {airports.map((tag) => {
-              const isSelected = selectedTag === tag;
-              const usedAt = usedHopIndexByTag.get(tag);
-              const isUsedElsewhere = usedAt !== undefined && !isSelected;
-              const group = groupsByTag.get(tag);
-              const leaf = resolveLeaf(tag, groupsByTag).leaf;
-              const count = group?.items.length ?? 0;
-
-              return (
-                <button
-                  key={tag}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  disabled={isUsedElsewhere}
-                  className={cx(
-                    styles.pickerOption,
-                    isSelected && styles.pickerOptionSelected,
-                    isUsedElsewhere && styles.pickerOptionUsed,
-                  )}
-                  onClick={() => {
-                    onClose();
-                    if (!isSelected) {
-                      onSelect(tag);
-                    }
-                  }}
-                >
-                  <span className={cx(styles.optionIcon, styles.optionIconAirport)} aria-hidden="true">
-                    <Icon name="hub" size={14} />
-                  </span>
-                  <span className={styles.optionBody}>
-                    <span className={styles.optionName}>{tag}</span>
-                    {leaf && leaf !== tag && (
-                      <span className={styles.optionSub}>{leaf}</span>
-                    )}
-                  </span>
-                  <span className={styles.optionTail}>
-                    {isUsedElsewhere ? (
-                      <span className={styles.usedBadge}>{`HOP ${usedAt + 1}`}</span>
-                    ) : (
-                      <>
-                        {count > 0 && (
-                          <span className={styles.countChip}>
-                            {isZh ? `${count} 节点` : `${count}`}
-                          </span>
-                        )}
-                        {isSelected && (
-                          <span className={styles.checkMark} aria-hidden="true">
-                            <Icon name="check" size={15} />
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </span>
-                </button>
-              );
-            })}
           </div>
-        )}
+        </div>
 
-        {renderStatic && (
-          <div className={styles.pickerGroup}>
-            {airports.length > 0 && (
-              <div className={styles.pickerGroupLabel}>
-                <span className={cx(styles.pickerGroupDot, styles.dotStatic)} aria-hidden="true" />
-                <span>{isZh ? "静态 IP 落地" : "STATIC IP NODES"}</span>
-              </div>
+        <div className={styles.modalBody}>
+          {isEmpty ? (
+            <div className={styles.emptyBox}>
+              <span>{isZh ? "没有匹配的节点" : "No matching nodes"}</span>
+              {query && (
+                <Button size="small" onClick={() => setQuery("")}>
+                  {isZh ? "清空搜索" : "Clear Search"}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <>
+              {renderAirports && (
+                <section className={styles.modalSection}>
+                  {showStaticSection && (
+                    <div className={styles.sectionHeader}>
+                      <span className={cx(styles.sectionDot, styles.dotAirport)} aria-hidden="true" />
+                      <span>{isZh ? "机场订阅" : "AIRPORT SUBSCRIPTIONS"}</span>
+                      <span className={styles.sectionCount}>{filteredAirports.length}</span>
+                    </div>
+                  )}
+                  <div className={styles.cardGrid}>
+                    {filteredAirports.map((tag) => {
+                      const isSelected = selectedTag === tag;
+                      const usedAt = usedHopIndexByTag.get(tag);
+                      const isUsedElsewhere = usedAt !== undefined && !isSelected;
+                      const group = groupsByTag.get(tag);
+                      const provider = providersByName.get(tag);
+                      const leaf = resolveLeaf(tag, groupsByTag).leaf;
+                      const leafItem = group?.items.find((it) => it.tag === leaf);
+                      const leafDelay = leafItem?.urlTestDelay ?? 0;
+                      const leafTone = leafDelay > 0 ? urlTestDelayTone(leafDelay) : "";
+                      const count = group?.items.length ?? provider?.nodes ?? 0;
+                      const subClock = formatSubClock(provider?.updatedAt);
+                      const subTraffic = formatTrafficSummary(provider?.userinfo, isZh);
+                      const quota = getTrafficUsage(provider?.userinfo);
+
+                      return (
+                        <div
+                          key={tag}
+                          className={cx(
+                            styles.optionCard,
+                            styles.optionCardAirport,
+                            isSelected && styles.optionCardSelected,
+                            isUsedElsewhere && styles.optionCardUsed,
+                          )}
+                        >
+                          <button
+                            type="button"
+                            className={styles.optionCardMain}
+                            disabled={isUsedElsewhere}
+                            onClick={() => {
+                              onClose();
+                              if (!isSelected) {
+                                onSelect(tag);
+                              }
+                            }}
+                          >
+                            <div className={styles.cardTop}>
+                              <span className={cx(styles.optionIcon, styles.optionIconAirport)} aria-hidden="true">
+                                <Icon name="hub" size={15} />
+                              </span>
+                              <span className={styles.cardName}>{tag}</span>
+                              {provider && (
+                                <Badge tone="neutral">
+                                  {provider.type === "selector" ? "Selector" : "URLTest"}
+                                </Badge>
+                              )}
+                              <span className={styles.cardTopEnd}>
+                                {isUsedElsewhere ? (
+                                  <span className={styles.usedBadge}>{`HOP ${usedAt + 1}`}</span>
+                                ) : isSelected ? (
+                                  <span className={styles.selectedPill}>
+                                    <Icon name="check" size={13} />
+                                    <span>{isZh ? "当前" : "Active"}</span>
+                                  </span>
+                                ) : null}
+                              </span>
+                            </div>
+
+                            {leaf && leaf !== tag && (
+                              <div className={styles.cardLeafRow}>
+                                <span className={styles.cardLeafText} title={leaf}>
+                                  {leaf}
+                                </span>
+                                {leafDelay > 0 && (
+                                  <span className={cx(styles.delayPill, leafTone && styles[leafTone])}>
+                                    {leafDelay}ms
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            <div className={styles.cardMetaRow}>
+                              <span className={styles.metaText}>
+                                {[
+                                  count > 0 ? (isZh ? `${count} 节点` : `${count} nodes`) : "",
+                                  subClock ? (isZh ? `更新 ${subClock}` : `upd ${subClock}`) : "",
+                                  subTraffic ?? "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </span>
+                            </div>
+
+                            {quota && (
+                              <div className={styles.quotaTrack} aria-hidden="true">
+                                <span
+                                  className={cx(styles.quotaFill, styles[quota.tone])}
+                                  style={{ width: `${quota.percent}%` }}
+                                />
+                              </div>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {renderStatic && (
+                <section className={styles.modalSection}>
+                  {airports.length > 0 && (
+                    <div className={styles.sectionHeader}>
+                      <span className={cx(styles.sectionDot, styles.dotStatic)} aria-hidden="true" />
+                      <span>{isZh ? "静态 IP 落地池" : "STATIC IP POOL"}</span>
+                      <span className={styles.sectionCount}>{filteredStatic.length}</span>
+                    </div>
+                  )}
+                  <div className={styles.cardGrid}>
+                    {filteredStatic.map((node) => {
+                      const isSelected = selectedTag === node.tag;
+                      const usedAt = usedHopIndexByTag.get(node.tag);
+                      const isUsedElsewhere = usedAt !== undefined && !isSelected;
+                      const liveItem = staticGroupItems.get(node.tag);
+                      const delay = liveItem?.delay ?? 0;
+                      const delayTone = delay > 0 ? urlTestDelayTone(delay) : "";
+                      const isTesting = testingTags.has(node.tag);
+                      const endpoint = node.server
+                        ? `${node.server}${node.serverPort ? `:${node.serverPort}` : ""}`
+                        : "";
+
+                      return (
+                        <div
+                          key={node.tag}
+                          className={cx(
+                            styles.optionCard,
+                            styles.optionCardStatic,
+                            isSelected && styles.optionCardSelected,
+                            isUsedElsewhere && styles.optionCardUsed,
+                          )}
+                        >
+                          <button
+                            type="button"
+                            className={styles.optionCardMain}
+                            disabled={isUsedElsewhere}
+                            onClick={() => {
+                              onClose();
+                              if (!isSelected) {
+                                onSelect(node.tag);
+                              }
+                            }}
+                          >
+                            <div className={styles.cardTop}>
+                              <span className={cx(styles.optionIcon, styles.optionIconStatic)} aria-hidden="true">
+                                <Icon name="router" size={15} />
+                              </span>
+                              <span className={styles.cardName}>{node.tag}</span>
+                              <Badge tone="neutral">{proxyDisplayType(node.type)}</Badge>
+                              <span className={styles.cardTopEnd}>
+                                {isUsedElsewhere ? (
+                                  <span className={styles.usedBadge}>{`HOP ${usedAt + 1}`}</span>
+                                ) : isSelected ? (
+                                  <span className={styles.selectedPill}>
+                                    <Icon name="check" size={13} />
+                                    <span>{isZh ? "当前" : "Active"}</span>
+                                  </span>
+                                ) : null}
+                              </span>
+                            </div>
+
+                            {endpoint && (
+                              <div className={styles.cardEndpoint} title={endpoint}>
+                                {endpoint}
+                              </div>
+                            )}
+
+                            <div className={styles.cardMetaRow}>
+                              {delay > 0 ? (
+                                <span className={cx(styles.delayPill, delayTone && styles[delayTone])}>
+                                  {delay}ms
+                                </span>
+                              ) : (
+                                <span className={styles.metaText}>
+                                  {isZh ? "未测速" : "Not tested"}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            className={styles.cardTestBtn}
+                            disabled={isTesting}
+                            title={isZh ? `立即测速：${node.tag}` : `Test latency for ${node.tag}`}
+                            aria-label={isZh ? `测速 ${node.tag}` : `Test ${node.tag}`}
+                            onClick={() => handleTestStatic(node.tag)}
+                          >
+                            {isTesting ? <Spinner /> : <Icon name="speed" size={14} />}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className={styles.modalFooter}>
+          <div className={styles.footerActionsLeft}>
+            {!airportsOnly && props.onOpenStaticManager && (
+              <Button
+                size="small"
+                onClick={() => {
+                  onClose();
+                  props.onOpenStaticManager?.();
+                }}
+              >
+                <Icon name="add" size={14} />
+                {isZh ? "管理静态 IP" : "Manage Static IPs"}
+              </Button>
             )}
-            {staticNodes.map((node) => {
-              const isSelected = selectedTag === node.tag;
-              const usedAt = usedHopIndexByTag.get(node.tag);
-              const isUsedElsewhere = usedAt !== undefined && !isSelected;
-              const liveItem = staticGroupItems.get(node.tag);
-              const delay = liveItem?.delay ?? 0;
-              const delayTone = delay > 0 ? urlTestDelayTone(delay) : "";
-
-              return (
-                <button
-                  key={node.tag}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  disabled={isUsedElsewhere}
-                  className={cx(
-                    styles.pickerOption,
-                    isSelected && styles.pickerOptionSelected,
-                    isUsedElsewhere && styles.pickerOptionUsed,
-                  )}
-                  onClick={() => {
-                    onClose();
-                    if (!isSelected) {
-                      onSelect(node.tag);
-                    }
-                  }}
-                >
-                  <span className={cx(styles.optionIcon, styles.optionIconStatic)} aria-hidden="true">
-                    <Icon name="router" size={14} />
-                  </span>
-                  <span className={styles.optionBody}>
-                    <span className={styles.optionName}>{node.tag}</span>
-                    {node.server && (
-                      <span className={styles.optionSub}>{node.server}</span>
-                    )}
-                  </span>
-                  <span className={styles.optionTail}>
-                    {isUsedElsewhere ? (
-                      <span className={styles.usedBadge}>{`HOP ${usedAt + 1}`}</span>
-                    ) : (
-                      <>
-                        {delay > 0 ? (
-                          <span className={cx(styles.delayPill, delayTone && styles[delayTone])}>
-                            {delay}ms
-                          </span>
-                        ) : (
-                          <span className={styles.countChip}>
-                            {proxyDisplayType(node.type)}
-                          </span>
-                        )}
-                        {isSelected && (
-                          <span className={styles.checkMark} aria-hidden="true">
-                            <Icon name="check" size={15} />
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </span>
-                </button>
-              );
-            })}
+            {props.onOpenSubManager && (
+              <Button
+                size="small"
+                onClick={() => {
+                  onClose();
+                  props.onOpenSubManager?.();
+                }}
+              >
+                <Icon name="add" size={14} />
+                {isZh ? "管理订阅" : "Manage Subs"}
+              </Button>
+            )}
           </div>
-        )}
+          <Button size="small" onClick={onClose}>
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+        </div>
       </div>
-    </div>
+    </Dialog>
   );
 }
 
@@ -376,26 +530,10 @@ function InsertableConnector(props: {
   canInsert: boolean;
   disabled: boolean;
   hops: string[];
-  airports: string[];
-  staticNodes: StaticNodeInfo[];
-  groupsByTag: Map<string, Group>;
-  resolveLeaf: ResolveLeafFn;
-  usedHopIndexByTag: Map<string, number>;
   isZh: boolean;
-  onInsert: (insertIndex: number, tag: string) => void;
+  onOpenInsert: (insertIndex: number) => void;
 }) {
   const { insertIndex, canInsert, disabled, hops, isZh } = props;
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
-
-  useDismiss(containerRef, open, () => setOpen(false));
-
-  useEffect(() => {
-    if (disabled) {
-      setOpen(false);
-    }
-  }, [disabled, hops]);
 
   const insertTitle = useMemo(() => {
     if (insertIndex === 0) {
@@ -427,18 +565,15 @@ function InsertableConnector(props: {
   }
 
   return (
-    <div ref={containerRef} className={cx(styles.insertConnector, open && styles.insertConnectorOpen)}>
+    <div className={styles.insertConnector}>
       <span className={styles.connectorLine} aria-hidden="true" />
       <button
-        ref={btnRef}
         type="button"
-        className={cx(styles.insertBtn, open && styles.insertBtnOpen)}
+        className={styles.insertBtn}
         disabled={disabled}
         title={insertTitle}
         aria-label={insertTitle}
-        aria-expanded={open}
-        aria-haspopup="listbox"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => props.onOpenInsert(insertIndex)}
       >
         <Icon name="add" size={14} />
       </button>
@@ -452,22 +587,6 @@ function InsertableConnector(props: {
           strokeLinejoin="round"
         />
       </svg>
-      <NodePickerPopover
-        open={open}
-        anchorRef={btnRef}
-        title={insertTitle}
-        usedHopIndexByTag={props.usedHopIndexByTag}
-        airports={props.airports}
-        staticNodes={props.staticNodes}
-        groupsByTag={props.groupsByTag}
-        resolveLeaf={props.resolveLeaf}
-        isZh={isZh}
-        onSelect={(tag) => props.onInsert(insertIndex, tag)}
-        onClose={() => {
-          setOpen(false);
-          btnRef.current?.focus();
-        }}
-      />
     </div>
   );
 }
@@ -480,42 +599,17 @@ function HopNodeCard(props: {
   subLabel: string;
   subTitle: string;
   onSubClick?: () => void;
-  airports: string[];
-  staticNodes: StaticNodeInfo[];
-  groupsByTag: Map<string, Group>;
-  resolveLeaf: ResolveLeafFn;
-  usedHopIndexByTag: Map<string, number>;
   disabled: boolean;
   isZh: boolean;
-  onReplace: (newTag: string) => void;
+  onOpenReplace: () => void;
   onMoveLeft?: () => void;
   onMoveRight?: () => void;
   onRemove?: () => void;
 }) {
   const { hop, idx, total, isStatic, subLabel, subTitle, disabled, isZh } = props;
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  useDismiss(containerRef, open, () => setOpen(false));
-
-  useEffect(() => {
-    if (disabled) {
-      setOpen(false);
-    }
-  }, [disabled, hop]);
-
-  const title = isZh ? `替换第 ${idx + 1} 跳节点` : `Replace Hop ${idx + 1}`;
 
   return (
-    <div
-      ref={containerRef}
-      className={cx(
-        styles.hopNode,
-        isStatic ? styles.hopNodeStatic : styles.hopNodeAirport,
-        open && styles.hopNodeOpen,
-      )}
-    >
+    <div className={cx(styles.hopNode, isStatic ? styles.hopNodeStatic : styles.hopNodeAirport)}>
       <div className={styles.hopTop}>
         <span className={styles.hopKind}>
           <span
@@ -571,14 +665,11 @@ function HopNodeCard(props: {
       </div>
 
       <button
-        ref={triggerRef}
         type="button"
-        className={cx(styles.hopTrigger, open && styles.hopTriggerOpen)}
+        className={styles.hopTrigger}
         disabled={disabled}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label={isZh ? `第 ${idx + 1} 跳：${hop}，点击切换` : `Hop ${idx + 1}: ${hop}, click to change`}
-        onClick={() => setOpen((prev) => !prev)}
+        aria-label={isZh ? `第 ${idx + 1} 跳：${hop}，点击更换节点` : `Hop ${idx + 1}: ${hop}, click to change`}
+        onClick={props.onOpenReplace}
       >
         <span
           className={cx(styles.triggerIcon, isStatic ? styles.optionIconStatic : styles.optionIconAirport)}
@@ -608,24 +699,6 @@ function HopNodeCard(props: {
           </div>
         )
       )}
-
-      <NodePickerPopover
-        open={open}
-        anchorRef={triggerRef}
-        title={title}
-        selectedTag={hop}
-        usedHopIndexByTag={props.usedHopIndexByTag}
-        airports={props.airports}
-        staticNodes={props.staticNodes}
-        groupsByTag={props.groupsByTag}
-        resolveLeaf={props.resolveLeaf}
-        isZh={isZh}
-        onSelect={props.onReplace}
-        onClose={() => {
-          setOpen(false);
-          triggerRef.current?.focus();
-        }}
-      />
     </div>
   );
 }
@@ -635,17 +708,15 @@ export function AirportPickerBox(props: {
   selectedAirport: string;
   airports: string[];
   groupsByTag: Map<string, Group>;
+  providersByName: Map<string, SubscriptionProvider>;
   resolveLeaf: ResolveLeafFn;
   onSelectAirport: (tag: string) => void;
   onLocateNode: (groupTag: string, nodeTag: string) => void;
+  onOpenSubManager?: () => void;
   isZh: boolean;
 }) {
-  const { label, selectedAirport, airports, groupsByTag, resolveLeaf, isZh } = props;
+  const { label, selectedAirport, airports, groupsByTag, providersByName, resolveLeaf, isZh } = props;
   const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  useDismiss(containerRef, open, () => setOpen(false));
 
   const resolved = selectedAirport ? resolveLeaf(selectedAirport, groupsByTag) : { path: [], leaf: "" };
   const leaf = resolved.leaf;
@@ -654,7 +725,7 @@ export function AirportPickerBox(props: {
   const emptyUsed = useMemo(() => new Map<string, number>(), []);
 
   return (
-    <div ref={containerRef} className={cx(styles.hopNode, styles.hopNodeAirport, open && styles.hopNodeOpen)}>
+    <div className={cx(styles.hopNode, styles.hopNodeAirport)}>
       <div className={styles.hopTop}>
         <span className={styles.hopKind}>
           <span className={cx(styles.hopKindDot, styles.dotAirport)} aria-hidden="true" />
@@ -662,13 +733,10 @@ export function AirportPickerBox(props: {
         </span>
       </div>
       <button
-        ref={triggerRef}
         type="button"
-        className={cx(styles.hopTrigger, open && styles.hopTriggerOpen)}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label={isZh ? `海外出口机场：${selectedAirport}，点击切换` : `Overseas airport: ${selectedAirport}`}
-        onClick={() => setOpen((prev) => !prev)}
+        className={styles.hopTrigger}
+        aria-label={isZh ? `海外出口机场：${selectedAirport}，点击更换` : `Overseas airport: ${selectedAirport}`}
+        onClick={() => setOpen(true)}
       >
         <span className={cx(styles.triggerIcon, styles.optionIconAirport)} aria-hidden="true">
           <Icon name="hub" size={15} />
@@ -688,24 +756,23 @@ export function AirportPickerBox(props: {
           {leaf}
         </button>
       )}
-      <NodePickerPopover
-        open={open}
-        anchorRef={triggerRef}
-        title={isZh ? "选择海外出口机场" : "Select Overseas Airport"}
-        selectedTag={selectedAirport}
-        usedHopIndexByTag={emptyUsed}
-        airports={airports}
-        staticNodes={[]}
-        groupsByTag={groupsByTag}
-        resolveLeaf={resolveLeaf}
-        airportsOnly
-        isZh={isZh}
-        onSelect={props.onSelectAirport}
-        onClose={() => {
-          setOpen(false);
-          triggerRef.current?.focus();
-        }}
-      />
+      {open && (
+        <NodePickerDialog
+          title={isZh ? "选择海外出口机场" : "Select Overseas Airport"}
+          selectedTag={selectedAirport}
+          usedHopIndexByTag={emptyUsed}
+          airports={airports}
+          staticNodes={[]}
+          groupsByTag={groupsByTag}
+          providersByName={providersByName}
+          resolveLeaf={resolveLeaf}
+          airportsOnly
+          isZh={isZh}
+          onSelect={props.onSelectAirport}
+          onClose={() => setOpen(false)}
+          onOpenSubManager={props.onOpenSubManager}
+        />
+      )}
     </div>
   );
 }
@@ -715,14 +782,28 @@ export function ChainPipeline(props: {
   airports: string[];
   staticNodes: StaticNodeInfo[];
   groupsByTag: Map<string, Group>;
+  providersByName: Map<string, SubscriptionProvider>;
   detours: Record<string, OutboundDetourInfo>;
   chainSaving: boolean;
   onUpdateChain: (nextHops: string[]) => void;
   onLocateNode: (groupTag: string, nodeTag: string) => void;
+  onOpenStaticManager?: () => void;
+  onOpenSubManager?: () => void;
   resolveLeaf: ResolveLeafFn;
   isZh: boolean;
 }) {
-  const { hops, airports, staticNodes, groupsByTag, detours, chainSaving, resolveLeaf, isZh } = props;
+  const {
+    hops,
+    airports,
+    staticNodes,
+    groupsByTag,
+    providersByName,
+    detours,
+    chainSaving,
+    resolveLeaf,
+    isZh,
+  } = props;
+  const [pickerState, setPickerState] = useState<ChainPickerState | null>(null);
 
   const staticNodeMap = useMemo(
     () => new Map(staticNodes.map((n) => [n.tag, n])),
@@ -767,6 +848,25 @@ export function ChainPipeline(props: {
     props.onUpdateChain(hops.filter((_, i) => i !== idx));
   };
 
+  const modalTitle = useMemo(() => {
+    if (!pickerState) {
+      return "";
+    }
+    if (pickerState.mode === "replace") {
+      return isZh ? `更换第 ${pickerState.idx + 1} 跳节点` : `Replace Hop ${pickerState.idx + 1}`;
+    }
+    const i = pickerState.insertIndex;
+    if (i === 0) {
+      return isZh ? "在最前面插入节点（第 1 跳）" : "Insert Node at Start (Hop 1)";
+    }
+    if (i >= hops.length) {
+      return isZh ? `在末尾追加节点（第 ${hops.length + 1} 跳）` : `Append Node at End (Hop ${hops.length + 1})`;
+    }
+    return isZh
+      ? `插在 ${hops[i - 1]} 与 ${hops[i]} 之间`
+      : `Insert between ${hops[i - 1]} & ${hops[i]}`;
+  }, [pickerState, hops, isZh]);
+
   return (
     <>
       <InsertableConnector
@@ -774,13 +874,8 @@ export function ChainPipeline(props: {
         canInsert={canInsert}
         disabled={chainSaving}
         hops={hops}
-        airports={airports}
-        staticNodes={staticNodes}
-        groupsByTag={groupsByTag}
-        resolveLeaf={resolveLeaf}
-        usedHopIndexByTag={usedHopIndexByTag}
         isZh={isZh}
-        onInsert={handleInsert}
+        onOpenInsert={(insertIndex) => setPickerState({ mode: "insert", insertIndex })}
       />
       {hops.map((hop, idx) => {
         const staticNode = staticNodeMap.get(hop);
@@ -817,14 +912,9 @@ export function ChainPipeline(props: {
                     : () => props.onLocateNode(leafGroup, leaf)
                   : undefined
               }
-              airports={airports}
-              staticNodes={staticNodes}
-              groupsByTag={groupsByTag}
-              resolveLeaf={resolveLeaf}
-              usedHopIndexByTag={usedHopIndexByTag}
               disabled={chainSaving}
               isZh={isZh}
-              onReplace={(tag) => handleReplace(idx, tag)}
+              onOpenReplace={() => setPickerState({ mode: "replace", idx })}
               onMoveLeft={idx > 0 ? () => handleSwap(idx - 1, idx) : undefined}
               onMoveRight={idx < hops.length - 1 ? () => handleSwap(idx, idx + 1) : undefined}
               onRemove={hops.length > 1 ? () => handleRemove(idx) : undefined}
@@ -834,17 +924,37 @@ export function ChainPipeline(props: {
               canInsert={canInsert}
               disabled={chainSaving}
               hops={hops}
-              airports={airports}
-              staticNodes={staticNodes}
-              groupsByTag={groupsByTag}
-              resolveLeaf={resolveLeaf}
-              usedHopIndexByTag={usedHopIndexByTag}
               isZh={isZh}
-              onInsert={handleInsert}
+              onOpenInsert={(insertIndex) => setPickerState({ mode: "insert", insertIndex })}
             />
           </div>
         );
       })}
+      {pickerState && (
+        <NodePickerDialog
+          title={modalTitle}
+          selectedTag={pickerState.mode === "replace" ? hops[pickerState.idx] : undefined}
+          hops={hops}
+          pickerState={pickerState}
+          usedHopIndexByTag={usedHopIndexByTag}
+          airports={airports}
+          staticNodes={staticNodes}
+          groupsByTag={groupsByTag}
+          providersByName={providersByName}
+          resolveLeaf={resolveLeaf}
+          isZh={isZh}
+          onSelect={(tag) => {
+            if (pickerState.mode === "replace") {
+              handleReplace(pickerState.idx, tag);
+            } else {
+              handleInsert(pickerState.insertIndex, tag);
+            }
+          }}
+          onClose={() => setPickerState(null)}
+          onOpenStaticManager={props.onOpenStaticManager}
+          onOpenSubManager={props.onOpenSubManager}
+        />
+      )}
     </>
   );
 }
