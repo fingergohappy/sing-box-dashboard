@@ -15,6 +15,7 @@ import {
   addSubscription,
   countryCodeToFlag,
   deleteSubscription,
+  fetchDnsLeak,
   fetchDnsSettings,
   fetchEgressIp,
   fetchInboundSettings,
@@ -26,6 +27,7 @@ import {
   updateDnsSettings,
   updateInboundMode,
   type AddSubscriptionPayload,
+  type DnsLeakResult,
   type DnsSettings,
   type DnsUpdatePayload,
   type EgressInfo,
@@ -189,6 +191,9 @@ function EgressControlCard(props: {
   inboundSettings: InboundSettings | null;
   inboundSaving: boolean;
   onSwitchInbound: (mode: InboundMode) => void;
+  leakResult: DnsLeakResult | null;
+  leakLoading: boolean;
+  onCheckLeak: () => void;
   isZh: boolean;
 }) {
   const { groupsByTag, detours, isZh } = props;
@@ -669,6 +674,75 @@ function EgressControlCard(props: {
                 </div>
               </>
             )}
+            {normalized !== "direct" && (
+              <div className={styles.leakRow}>
+                <div className={styles.leakStatus}>
+                  {props.leakLoading ? (
+                    <Badge tone="info">
+                      <Spinner />
+                      <span>{isZh ? "自动检测 DNS 泄露中..." : "Checking DNS leak..."}</span>
+                    </Badge>
+                  ) : props.leakResult ? (
+                    <Badge
+                      tone={
+                        props.leakResult.status === "safe"
+                          ? "good"
+                          : props.leakResult.status === "leak"
+                            ? "danger"
+                            : props.leakResult.status === "warn"
+                              ? "medium"
+                              : "neutral"
+                      }
+                    >
+                      {props.leakResult.status === "safe"
+                        ? isZh
+                          ? "✓ DNS 无泄露"
+                          : "✓ No DNS Leak"
+                        : props.leakResult.status === "leak"
+                          ? isZh
+                            ? "⚠ 发现 DNS 泄露"
+                            : "⚠ DNS Leak"
+                          : props.leakResult.status === "warn"
+                            ? isZh
+                              ? "⚠ 跨区解析"
+                              : "⚠ Region Notice"
+                            : isZh
+                              ? "直连出口"
+                              : "Direct Exit"}
+                    </Badge>
+                  ) : (
+                    <Badge tone="neutral">{isZh ? "未检测到泄露结果" : "Leak check unavailable"}</Badge>
+                  )}
+                  {!props.leakLoading && props.leakResult && (
+                    <span
+                      className={cx(
+                        styles.leakDetail,
+                        props.leakResult.status === "leak" && styles.leakDetailDanger,
+                      )}
+                    >
+                      {isZh ? props.leakResult.summaryZh : props.leakResult.summaryEn}
+                      {props.leakResult.dnsServers.length > 0 && (
+                        <>
+                          {" · "}
+                          {Array.from(
+                            new Set(
+                              props.leakResult.dnsServers.map((d) => {
+                                const flag = countryCodeToFlag(d.countryCode);
+                                return [flag, d.org || d.country || d.countryCode || d.ip].filter(Boolean).join(" ");
+                              }),
+                            ),
+                          ).join(", ")}
+                        </>
+                      )}
+                    </span>
+                  )}
+                </div>
+                <Button size="small" disabled={props.leakLoading} onClick={props.onCheckLeak}>
+                  {props.leakLoading ? <Spinner /> : <Icon name="sync" size={14} />}
+                  {isZh ? "重测泄露" : "Re-check"}
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </Card>
@@ -696,6 +770,9 @@ export function GroupsView(props: { server: Server }) {
   const [dnsFlushed, setDnsFlushed] = useState(false);
   const [inboundSettings, setInboundSettings] = useState<InboundSettings | null>(null);
   const [inboundSaving, setInboundSaving] = useState(false);
+  const [leakResult, setLeakResult] = useState<DnsLeakResult | null>(null);
+  const [leakLoading, setLeakLoading] = useState(false);
+  const [leakNonce, setLeakNonce] = useState(0);
   const [subDialogOpen, setSubDialogOpen] = useState(false);
 
   useEffect(() => {
@@ -773,6 +850,41 @@ export function GroupsView(props: { server: Server }) {
       controller.abort();
     };
   }, [props.server, routeFingerprint, egressNonce, groups.data.groups.length]);
+
+  useEffect(() => {
+    if (groups.data.groups.length === 0 || normalizedMode === "direct") {
+      setLeakResult(null);
+      setLeakLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setLeakLoading(true);
+      void fetchDnsLeak(props.server, controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setLeakResult(res);
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setLeakLoading(false);
+          }
+        });
+    }, 800);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    props.server,
+    routeFingerprint,
+    normalizedMode,
+    dnsSettings?.fakeipEnabled,
+    inboundSettings?.mode,
+    leakNonce,
+    groups.data.groups.length,
+  ]);
 
   const handleSelectAirport = (tag: string) => {
     const proxyGroup = groupsByTag.get("Proxy");
@@ -987,6 +1099,9 @@ export function GroupsView(props: { server: Server }) {
           inboundSettings={inboundSettings}
           inboundSaving={inboundSaving}
           onSwitchInbound={(mode) => void handleSwitchInbound(mode)}
+          leakResult={leakResult}
+          leakLoading={leakLoading}
+          onCheckLeak={() => setLeakNonce((n) => n + 1)}
           isZh={isZh}
         />
       )}

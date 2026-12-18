@@ -74,6 +74,30 @@ export interface InboundSettings {
   error?: string;
 }
 
+export interface DnsLeakResolver {
+  ip: string;
+  countryCode?: string;
+  country?: string;
+  org?: string;
+}
+
+export interface DnsLeakResult {
+  ok: boolean;
+  status: "safe" | "warn" | "leak" | "direct";
+  summaryZh: string;
+  summaryEn: string;
+  exitIp?: string;
+  exitCountry?: string;
+  exitOrg?: string;
+  dnsServers: DnsLeakResolver[];
+  inboundMode?: string;
+  fakeipActive?: boolean;
+  type65Blocked?: boolean;
+  checkedAt?: string;
+  durationMs?: number;
+  error?: string;
+}
+
 export interface SubscriptionStatusResponse {
   ok: boolean;
   running: boolean;
@@ -311,6 +335,30 @@ export async function flushDnsCache(server: Server): Promise<boolean> {
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+export async function fetchDnsLeak(
+  server: Server,
+  signal?: AbortSignal,
+): Promise<DnsLeakResult | null> {
+  const endpoint = buildRefreshEndpoint(server.url, "/dns/leak");
+  if (!endpoint) {
+    return null;
+  }
+  try {
+    const res = await fetch(endpoint, {
+      method: "GET",
+      headers: authHeaders(server),
+      signal,
+    });
+    const data = (await res.json()) as DnsLeakResult;
+    if (!res.ok || !data || data.ok !== true) {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
   }
 }
 
