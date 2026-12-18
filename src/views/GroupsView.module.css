@@ -19,7 +19,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-8);
-  align-items: baseline;
+  align-items: center;
   font-size: var(--text-sm);
 }
 
@@ -29,11 +29,62 @@
   color: var(--text-secondary);
 }
 
-.route-chain {
-  composes: text-mono-caption from global;
+.hop-flow {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  align-items: center;
   min-width: 0;
-  color: var(--text);
+}
+
+.hop-step {
+  display: inline-flex;
+  gap: var(--space-4);
+  align-items: center;
+  max-width: 100%;
+}
+
+.hop-arrow {
+  color: var(--text-faint);
+}
+
+.hop-pill {
+  composes: text-mono-caption from global;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: var(--space-2) var(--space-8);
   overflow-wrap: anywhere;
+  border-radius: var(--radius-pill);
+}
+
+.hop-local {
+  color: var(--text-secondary);
+  background: var(--neutral-soft);
+}
+
+.hop-transit {
+  color: var(--info);
+  background: var(--info-soft);
+}
+
+.hop-exit {
+  font-weight: var(--weight-semibold);
+  color: var(--good);
+  background: var(--good-soft);
+}
+
+.hop-direct {
+  color: var(--text-secondary);
+  background: var(--neutral-soft);
+}
+
+.item-chain {
+  composes: text-mono-caption from global;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--info);
+  white-space: nowrap;
 }
 
 .group-card {

@@ -8,6 +8,7 @@ import {
   formatSubClock,
   formatTrafficSummary,
   refreshSubscription,
+  type OutboundDetourInfo,
   type SubscriptionProvider,
 } from "../api/subscriptions";
 import { useApi } from "../app/context";
@@ -31,28 +32,115 @@ import type { Group, GroupItem } from "../gen/daemon/started_service_pb";
 import styles from "./GroupsView.module.css";
 import { cx } from "../lib/cx";
 
-function resolveGroupChain(startTag: string, groupsByTag: Map<string, Group>): string[] {
-  const chain: string[] = [];
+interface RouteHop {
+  role: "transit" | "exit";
+  label: string;
+  server?: string;
+}
+
+function resolveLeaf(startTag: string, groupsByTag: Map<string, Group>): { path: string[]; leaf: string } {
+  const path: string[] = [];
   const visited = new Set<string>();
   let current: string | undefined = startTag;
-  while (current && !visited.has(current) && chain.length < 6) {
+  while (current && !visited.has(current) && path.length < 6) {
     visited.add(current);
-    chain.push(current);
+    path.push(current);
     const group = groupsByTag.get(current);
     if (!group || !group.selected) {
       break;
     }
     current = group.selected;
   }
-  return chain;
+  return { path, leaf: path[path.length - 1] ?? startTag };
+}
+
+function formatHopLabel(path: string[]): string {
+  if (path.length >= 3) {
+    return `${path[path.length - 2]} · ${path[path.length - 1]}`;
+  }
+  if (path.length === 2) {
+    return path[0] === "Proxy" || path[0] === "AI" ? path[1] : `${path[0]} · ${path[1]}`;
+  }
+  return path[0] ?? "";
+}
+
+function resolvePacketHops(
+  entryTag: string,
+  groupsByTag: Map<string, Group>,
+  detours: Record<string, OutboundDetourInfo>,
+  depth = 0,
+  visited = new Set<string>(),
+): RouteHop[] {
+  const { path, leaf } = resolveLeaf(entryTag, groupsByTag);
+  const detourMeta = detours[leaf];
+  const exitLabel = formatHopLabel(path);
+  if (detourMeta?.detour && !visited.has(detourMeta.detour) && depth < 4) {
+    const nextVisited = new Set(visited);
+    nextVisited.add(detourMeta.detour);
+    const upstream = resolvePacketHops(detourMeta.detour, groupsByTag, detours, depth + 1, nextVisited).map(
+      (hop): RouteHop => ({ ...hop, role: "transit" }),
+    );
+    return [...upstream, { role: "exit", label: exitLabel, server: detourMeta.server }];
+  }
+  return [{ role: "exit", label: exitLabel, server: detourMeta?.server }];
+}
+
+function isEntryChained(
+  entryTag: string,
+  groupsByTag: Map<string, Group>,
+  detours: Record<string, OutboundDetourInfo>,
+): boolean {
+  if (!groupsByTag.has(entryTag)) {
+    return false;
+  }
+  return resolvePacketHops(entryTag, groupsByTag, detours).length > 1;
+}
+
+function HopFlow(props: { hops: RouteHop[]; isZh: boolean }) {
+  const { hops, isZh } = props;
+  return (
+    <span className={styles.hopFlow}>
+      <span className={cx(styles.hopPill, styles.hopLocal)}>{isZh ? "本机" : "Local"}</span>
+      {hops.map((hop, index) => (
+        <span key={`${hop.role}-${hop.label}-${index}`} className={styles.hopStep}>
+          <span className={styles.hopArrow}>→</span>
+          <span
+            className={cx(
+              styles.hopPill,
+              hop.role === "transit" ? styles.hopTransit : styles.hopExit,
+            )}
+          >
+            {hop.role === "transit"
+              ? `${isZh ? "中转" : "Relay"}: ${hop.label}`
+              : `${isZh ? "出口" : "Exit"}: ${hop.label}${hop.server ? ` (${hop.server})` : ""}`}
+          </span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function DirectFlow(props: { isZh: boolean }) {
+  return (
+    <span className={styles.hopFlow}>
+      <span className={cx(styles.hopPill, styles.hopLocal)}>{props.isZh ? "本机" : "Local"}</span>
+      <span className={styles.hopStep}>
+        <span className={styles.hopArrow}>→</span>
+        <span className={cx(styles.hopPill, styles.hopDirect)}>
+          {props.isZh ? "直连 (Direct)" : "Direct"}
+        </span>
+      </span>
+    </span>
+  );
 }
 
 function ActiveRouteSummary(props: {
   mode: string;
   groupsByTag: Map<string, Group>;
+  detours: Record<string, OutboundDetourInfo>;
   isZh: boolean;
 }) {
-  const { groupsByTag, isZh } = props;
+  const { groupsByTag, detours, isZh } = props;
   const normalized = props.mode.toLowerCase();
 
   if (normalized === "direct") {
@@ -60,7 +148,7 @@ function ActiveRouteSummary(props: {
       <div className={styles.routeSummary}>
         <div className={styles.routeRow}>
           <span className={styles.routeLabel}>{isZh ? "全部流量" : "All Traffic"}</span>
-          <span className={styles.routeChain}>{isZh ? "直连 (Direct)" : "Direct"}</span>
+          <DirectFlow isZh={isZh} />
         </div>
       </div>
     );
@@ -74,52 +162,35 @@ function ActiveRouteSummary(props: {
     if (!entryTag) {
       return null;
     }
-    const primaryChain = resolveGroupChain(entryTag, groupsByTag);
-    const aiSelected = primaryChain[1];
-    const showDetour =
-      aiGroup !== undefined &&
-      proxyGroup !== undefined &&
-      aiSelected !== undefined &&
-      aiSelected !== "Proxy" &&
-      !groupsByTag.has(aiSelected);
-    const detourChain = showDetour ? resolveGroupChain("Proxy", groupsByTag) : [];
-
+    const hops = resolvePacketHops(entryTag, groupsByTag, detours);
     return (
       <div className={styles.routeSummary}>
         <div className={styles.routeRow}>
-          <span className={styles.routeLabel}>{isZh ? "全局出口" : "Global"}</span>
-          <span className={styles.routeChain}>{primaryChain.join(" → ")}</span>
+          <span className={styles.routeLabel}>{isZh ? "全局流量" : "Global"}</span>
+          <HopFlow hops={hops} isZh={isZh} />
         </div>
-        {detourChain.length > 0 && (
-          <div className={styles.routeRow}>
-            <span className={styles.routeLabel}>{isZh ? "链式前置" : "Detour"}</span>
-            <span className={styles.routeChain}>{detourChain.join(" → ")}</span>
-          </div>
-        )}
       </div>
     );
   }
 
   if (normalized === "rule") {
-    const proxyChain = proxyGroup ? resolveGroupChain("Proxy", groupsByTag) : [];
-    const aiChain = aiGroup ? resolveGroupChain("AI", groupsByTag) : [];
     return (
       <div className={styles.routeSummary}>
-        {proxyChain.length > 0 && (
+        {proxyGroup && (
           <div className={styles.routeRow}>
             <span className={styles.routeLabel}>{isZh ? "海外默认" : "Proxy"}</span>
-            <span className={styles.routeChain}>{proxyChain.join(" → ")}</span>
+            <HopFlow hops={resolvePacketHops("Proxy", groupsByTag, detours)} isZh={isZh} />
           </div>
         )}
-        {aiChain.length > 0 && (
+        {aiGroup && (
           <div className={styles.routeRow}>
             <span className={styles.routeLabel}>{isZh ? "AI 域名" : "AI"}</span>
-            <span className={styles.routeChain}>{aiChain.join(" → ")}</span>
+            <HopFlow hops={resolvePacketHops("AI", groupsByTag, detours)} isZh={isZh} />
           </div>
         )}
         <div className={styles.routeRow}>
-          <span className={styles.routeLabel}>{isZh ? "国内直连" : "CN"}</span>
-          <span className={styles.routeChain}>{isZh ? "直连 (Direct)" : "Direct"}</span>
+          <span className={styles.routeLabel}>{isZh ? "国内流量" : "CN"}</span>
+          <DirectFlow isZh={isZh} />
         </div>
       </div>
     );
@@ -133,7 +204,7 @@ function ActiveRouteSummary(props: {
     <div className={styles.routeSummary}>
       <div className={styles.routeRow}>
         <span className={styles.routeLabel}>{props.mode}</span>
-        <span className={styles.routeChain}>{resolveGroupChain(firstTag, groupsByTag).join(" → ")}</span>
+        <HopFlow hops={resolvePacketHops(firstTag, groupsByTag, detours)} isZh={isZh} />
       </div>
     </div>
   );
@@ -148,6 +219,7 @@ export function GroupsView(props: { server: Server }) {
   const [currentMode, setPendingMode] = usePendingValue(clashMode.data.currentMode);
   const modeList = clashMode.data.modeList;
   const [providers, setProviders] = useState<SubscriptionProvider[]>([]);
+  const [detours, setDetours] = useState<Record<string, OutboundDetourInfo>>({});
   const [refreshingTarget, setRefreshingTarget] = useState<string | null>(null);
 
   useEffect(() => {
@@ -155,6 +227,7 @@ export function GroupsView(props: { server: Server }) {
     void fetchSubscriptionStatus(props.server, controller.signal).then((status) => {
       if (status && !controller.signal.aborted) {
         setProviders(status.providers);
+        setDetours(status.detours ?? {});
       }
     });
     return () => controller.abort();
@@ -171,6 +244,10 @@ export function GroupsView(props: { server: Server }) {
   );
 
   const normalizedMode = currentMode.toLowerCase();
+  const aiChained = useMemo(
+    () => isEntryChained("AI", groupsByTag, detours),
+    [groupsByTag, detours],
+  );
 
   const handleRefresh = async (providerName?: string) => {
     if (refreshingTarget !== null) {
@@ -188,6 +265,9 @@ export function GroupsView(props: { server: Server }) {
             showError(failed.map((p) => `${p.name}: ${p.lastError}`).join("; "));
           }
         }
+      }
+      if (res.detours) {
+        setDetours(res.detours);
       }
       api.reconnectNow();
     } catch (error) {
@@ -239,6 +319,7 @@ export function GroupsView(props: { server: Server }) {
               <ActiveRouteSummary
                 mode={currentMode}
                 groupsByTag={groupsByTag}
+                detours={detours}
                 isZh={isZh}
               />
             )}
@@ -249,17 +330,29 @@ export function GroupsView(props: { server: Server }) {
         const provider = providersByName.get(group.tag);
         const roleBadge =
           normalizedMode === "global" && group.tag === "AI"
-            ? { label: isZh ? "全局生效" : "Global Active", tone: "good" as const }
-            : normalizedMode === "rule" && group.tag === "Proxy"
-              ? { label: isZh ? "海外默认" : "Rule Default", tone: "good" as const }
-              : normalizedMode === "rule" && group.tag === "AI"
-                ? { label: isZh ? "AI 分流" : "AI Rule", tone: "info" as const }
-                : null;
+            ? { label: isZh ? "全局出口" : "Global Exit", tone: "good" as const }
+            : normalizedMode === "global" && group.tag === "Proxy" && aiChained
+              ? { label: isZh ? "链式前置" : "Chain Relay", tone: "info" as const }
+              : normalizedMode === "rule" && group.tag === "Proxy"
+                ? {
+                    label: aiChained
+                      ? isZh
+                        ? "海外出口 · 链式前置"
+                        : "Rule Exit · Relay"
+                      : isZh
+                        ? "海外出口"
+                        : "Rule Exit",
+                    tone: "good" as const,
+                  }
+                : normalizedMode === "rule" && group.tag === "AI"
+                  ? { label: isZh ? "AI 出口" : "AI Exit", tone: "info" as const }
+                  : null;
         return (
           <GroupCard
             key={group.tag}
             group={group}
             roleBadge={roleBadge}
+            detours={detours}
             provider={provider}
             refreshing={refreshingTarget === group.tag || (refreshingTarget === "__all__" && provider !== undefined)}
             refreshDisabled={refreshingTarget !== null}
@@ -274,6 +367,7 @@ export function GroupsView(props: { server: Server }) {
 function GroupCard(props: {
   group: Group;
   roleBadge?: { label: string; tone: "good" | "info" } | null;
+  detours: Record<string, OutboundDetourInfo>;
   provider?: SubscriptionProvider;
   refreshing?: boolean;
   refreshDisabled?: boolean;
@@ -418,6 +512,7 @@ function GroupCard(props: {
               <GroupItemCard
                 key={item.tag}
                 item={item}
+                detourInfo={props.detours[item.tag]}
                 selected={item.tag === selected}
                 onSelect={() => selectItem(item)}
               />
@@ -429,10 +524,20 @@ function GroupCard(props: {
   );
 }
 
-function GroupItemCard(props: { item: GroupItem; selected: boolean; onSelect: () => void }) {
+function GroupItemCard(props: {
+  item: GroupItem;
+  detourInfo?: OutboundDetourInfo;
+  selected: boolean;
+  onSelect: () => void;
+}) {
   const api = useApi();
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const isZh = language.toLowerCase().startsWith("zh");
   const item = props.item;
+  const detourInfo = props.detourInfo;
+  const tooltip = detourInfo
+    ? `${item.tag} (${isZh ? "链式经" : "via"} ${detourInfo.detour}${detourInfo.server ? ` · ${detourInfo.server}` : ""})`
+    : item.tag;
   const menu = useContextMenu(
     <>
       <div className={styles.itemMenuTag}>{item.tag}</div>
@@ -447,11 +552,17 @@ function GroupItemCard(props: { item: GroupItem; selected: boolean; onSelect: ()
       <button
         type="button"
         className={cx(styles.groupItem, props.selected && styles.selected)}
-        title={item.tag}
+        title={tooltip}
         onClick={props.onSelect}
         {...menu.triggerProps}
       >
         <span className={styles.itemTag}>{item.tag}</span>
+        {detourInfo && (
+          <span className={styles.itemChain}>
+            {isZh ? `链式 · 经 ${detourInfo.detour}` : `Chain via ${detourInfo.detour}`}
+            {detourInfo.server ? ` · ${detourInfo.server}` : ""}
+          </span>
+        )}
         <span className={styles.itemMeta}>
           <span>{proxyDisplayType(item.type)}</span>
           {item.urlTestDelay > 0 && (

@@ -15,12 +15,18 @@ export interface SubscriptionProvider {
   lastError?: string;
 }
 
+export interface OutboundDetourInfo {
+  detour: string;
+  server?: string;
+}
+
 export interface SubscriptionStatusResponse {
   ok: boolean;
   running: boolean;
   runningProvider?: string;
   totalNodes: number;
   providers: SubscriptionProvider[];
+  detours?: Record<string, OutboundDetourInfo>;
   lastError?: string;
   interval?: string;
 }
@@ -31,6 +37,7 @@ export interface SubscriptionRefreshResponse {
   updatedAt?: string;
   totalNodes: number;
   providers?: SubscriptionProvider[];
+  detours?: Record<string, OutboundDetourInfo>;
   durationMs?: number;
   error?: string;
 }
