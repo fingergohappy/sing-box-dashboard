@@ -26,6 +26,7 @@ import {
   formatTrafficSummary,
   getTrafficUsage,
   refreshSubscription,
+  reloadConfig,
   updateChainHops,
   updateDnsSettings,
   updateInboundMode,
@@ -842,6 +843,9 @@ export function GroupsView(props: { server: Server }) {
   const [providers, setProviders] = useState<SubscriptionProvider[]>([]);
   const [detours, setDetours] = useState<Record<string, OutboundDetourInfo>>({});
   const [refreshingTarget, setRefreshingTarget] = useState<string | null>(null);
+  const [reloadingConfig, setReloadingConfig] = useState(false);
+  const [configReloaded, setConfigReloaded] = useState(false);
+  const [configReloadNonce, setConfigReloadNonce] = useState(0);
   const [egressInfo, setEgressInfo] = useState<EgressInfo | null>(null);
   const [egressLoading, setEgressLoading] = useState(false);
   const [egressNonce, setEgressNonce] = useState(0);
@@ -907,7 +911,7 @@ export function GroupsView(props: { server: Server }) {
       }
     });
     return () => controller.abort();
-  }, [props.server]);
+  }, [props.server, configReloadNonce]);
 
   const providersByName = useMemo(
     () => new Map(providers.map((provider) => [provider.name, provider])),
@@ -1106,6 +1110,31 @@ export function GroupsView(props: { server: Server }) {
     }
   };
 
+  const handleReloadConfig = async () => {
+    if (reloadingConfig || refreshingTarget !== null || chainSaving) {
+      return;
+    }
+    setReloadingConfig(true);
+    try {
+      const res = await reloadConfig(props.server);
+      if (Array.isArray(res.providers)) {
+        setProviders(res.providers);
+      }
+      if (res.detours) {
+        setDetours(res.detours);
+      }
+      api.reconnectNow();
+      setConfigReloadNonce((n) => n + 1);
+      setEgressNonce((n) => n + 1);
+      setConfigReloaded(true);
+      window.setTimeout(() => setConfigReloaded(false), 2000);
+    } catch (error) {
+      showError(error);
+    } finally {
+      setReloadingConfig(false);
+    }
+  };
+
   const handleFlushDns = async () => {
     if (dnsFlushing) {
       return;
@@ -1288,7 +1317,7 @@ export function GroupsView(props: { server: Server }) {
               {(chainState !== null || groupsByTag.has("StaticIP")) && (
                 <Button
                   size="small"
-                  disabled={chainSaving}
+                  disabled={chainSaving || reloadingConfig}
                   onClick={openAddNodesForCurrentOrStatic}
                 >
                   <Icon name="add" size={16} />
@@ -1297,7 +1326,7 @@ export function GroupsView(props: { server: Server }) {
               )}
               <Button
                 size="small"
-                disabled={refreshingTarget !== null || chainSaving}
+                disabled={refreshingTarget !== null || chainSaving || reloadingConfig}
                 onClick={() => setCreateDialogTab("custom")}
               >
                 <Icon name="add" size={16} />
@@ -1306,11 +1335,30 @@ export function GroupsView(props: { server: Server }) {
               {providers.length > 0 && (
                 <Button
                   size="small"
-                  disabled={refreshingTarget !== null}
+                  disabled={refreshingTarget !== null || reloadingConfig}
                   onClick={() => void handleRefresh()}
                 >
                   {refreshingTarget === "__all__" ? <Spinner /> : <Icon name="sync" size={16} />}
                   {isZh ? "全部更新" : "Update All"}
+                </Button>
+              )}
+              {(providers.length > 0 || dnsSettings !== null || inboundSettings !== null || chainState !== null) && (
+                <Button
+                  size="small"
+                  disabled={reloadingConfig || refreshingTarget !== null || chainSaving}
+                  title={isZh ? "校验 conf.d 并重载 sing-box 配置" : "Validate conf.d and reload sing-box config"}
+                  onClick={() => void handleReloadConfig()}
+                >
+                  {reloadingConfig ? (
+                    <Spinner />
+                  ) : configReloaded ? (
+                    <Icon name="check" size={16} />
+                  ) : (
+                    <Icon name="sync" size={16} />
+                  )}
+                  {configReloaded
+                    ? isZh ? "已刷新" : "Reloaded"
+                    : isZh ? "刷新配置" : "Reload Config"}
                 </Button>
               )}
             </div>
@@ -1487,7 +1535,7 @@ export function GroupsView(props: { server: Server }) {
             <button
               type="button"
               className={styles.workspaceAddTab}
-              disabled={refreshingTarget !== null || chainSaving}
+              disabled={refreshingTarget !== null || chainSaving || reloadingConfig}
               title={isZh ? "添加机场订阅或新建自定义分组" : "Add subscription or create custom group"}
               onClick={() => setCreateDialogTab("subscription")}
             >
@@ -1504,7 +1552,8 @@ export function GroupsView(props: { server: Server }) {
             const canDeleteGroup =
               (isCustomGroup || (provider !== undefined && providers.length > 1)) &&
               !chainSaving &&
-              refreshingTarget === null;
+              refreshingTarget === null &&
+              !reloadingConfig;
             return (
               <GroupPanel
                 key={activeGroup.tag}
@@ -1531,7 +1580,7 @@ export function GroupsView(props: { server: Server }) {
                   refreshingTarget === activeGroup.tag ||
                   (refreshingTarget === "__all__" && provider !== undefined)
                 }
-                refreshDisabled={refreshingTarget !== null}
+                refreshDisabled={refreshingTarget !== null || reloadingConfig}
                 onRefresh={provider ? () => void handleRefresh(activeGroup.tag) : undefined}
                 onSelectOverride={isStaticPool ? handleSelectStaticNode : undefined}
                 onDeleteNode={

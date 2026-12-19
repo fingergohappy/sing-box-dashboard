@@ -250,6 +250,27 @@ export async function refreshSubscription(
   return data;
 }
 
+export async function reloadConfig(server: Server): Promise<SubscriptionRefreshResponse> {
+  const endpoint = buildRefreshEndpoint(server.url, "/reload");
+  if (!endpoint) {
+    throw new Error("Invalid server URL");
+  }
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: authHeaders(server),
+  });
+  let data: SubscriptionRefreshResponse | null = null;
+  try {
+    data = (await res.json()) as SubscriptionRefreshResponse;
+  } catch {
+    // Fall back to HTTP status.
+  }
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
 export async function addSubscription(
   server: Server,
   payload: AddSubscriptionPayload,
